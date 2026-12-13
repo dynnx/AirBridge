@@ -9,12 +9,12 @@ offending packet):
         4       opcode: 0 = video frame, 1 = video config
         5       0x10 on key frames
         6..7    0x16 0x01 (H.264) / 0x1e 0x01 (HEVC) on config packets
-        8..15   timestamp, uint64 LE, Q32.32 on the sender clock - the clock the timing
-                responder reports, but WITHOUT the 1900->1970 offset that timing
-                packets add (SenderClock.to_stream64).  This cannot be checked from the
-                sender: with the offset the receiver still accepts every packet, but
-                schedules the frames decades ahead and the picture freezes.
-        16..63  picture size as float32 LE (config packets only)
+        8..15   when the picture is due, uint64 LE, Q32.32 seconds (see timing.py: whose
+                clock, how far ahead, and WITHOUT the 1900->1970 offset that NTP-style
+                timing packets add).  None of this can be checked from the sender: the
+                receiver accepts every packet and the picture simply freezes.
+        16..63  picture size as float32 LE (config packets)
+        40..47  identity of the clock the timestamp is on, uint64 LE (frames; 0 = ours)
 
     config body   the avcC / hvcC record, in the clear
     frame body    length-prefixed NAL units sealed with ChaCha20-Poly1305
@@ -24,6 +24,9 @@ offending packet):
                     nonce  32 zero bits + 64-bit little-endian frame counter (from 0)
                     AAD    the 128-byte header
                   the 16-byte tag follows the ciphertext
+
+Once a second an empty packet (opcode 2, byte 6 = 0x1e, nothing else) keeps the channel
+alive; it is not sealed and does not count as a frame.
 
 This is the session's own HomeKit-derived transport security; no FairPlay.
 """
@@ -41,6 +44,7 @@ HEADER_LEN = 128
 TAG_LEN = 16
 OP_VIDEO = 0
 OP_CONFIG = 1
+OP_HEARTBEAT = 2
 FLAG_KEYFRAME = 0x10
 CODEC_H264 = 0x16
 CODEC_HEVC = 0x1E
@@ -53,10 +57,11 @@ class MirrorStreamError(Exception):
 
 
 def strip_parameter_sets(au: "bytes | memoryview", hevc: bool = False) -> bytes:
-    """Drop in-band parameter-set / delimiter NALs from a length-prefixed access unit.
+    """Reduce a length-prefixed access unit to the NAL units that carry picture data.
 
-    Parameter sets travel in the config packet, so only slices (and SEI) remain.
-    Returns the input unchanged when there is nothing to remove.
+    Parameter sets travel in the config packet and timing in the packet header, so
+    parameter sets, delimiters and SEI are dropped.  Returns the input unchanged when
+    there is nothing to remove.
     """
     view = memoryview(au)
     size = len(view)
@@ -71,10 +76,10 @@ def strip_parameter_sets(au: "bytes | memoryview", hevc: bool = False) -> bytes:
         first = view[pos + 4]
         if hevc:
             nal_type = (first >> 1) & 0x3F
-            drop = nal_type in (32, 33, 34, 35)      # VPS, SPS, PPS, AUD
+            drop = nal_type >= 32                    # VPS, SPS, PPS, AUD, SEI ... (not slices)
         else:
             nal_type = first & 0x1F
-            drop = nal_type in (7, 8, 9)             # SPS, PPS, AUD
+            drop = nal_type >= 6                     # SEI, SPS, PPS, AUD ... (not slices)
         if drop:
             dropped = True
         else:
@@ -140,11 +145,19 @@ class MirrorStream:
         with self._lock:
             self._send(bytes(header) + codec_data)
 
-    def send_frame(self, access_unit: bytes, keyframe: bool, ts64: int) -> None:
+    def send_heartbeat(self) -> None:
+        """Keep the channel alive (once a second; carries nothing)."""
+        header = bytearray(HEADER_LEN)
+        _HEAD.pack_into(header, 0, 0, OP_HEARTBEAT, 0, CODEC_HEVC, 0, 0)
+        with self._lock:
+            self._send(bytes(header))
+
+    def send_frame(self, access_unit: bytes, keyframe: bool, ts64: int, clock_id: int = 0) -> None:
         """Seal and send one access unit of length-prefixed NAL units."""
         header = bytearray(HEADER_LEN)
         _HEAD.pack_into(header, 0, len(access_unit) + TAG_LEN, OP_VIDEO,
                         FLAG_KEYFRAME if keyframe else 0, 0, 0, ts64 & 0xFFFFFFFFFFFFFFFF)
+        struct.pack_into("<Q", header, 40, clock_id & 0xFFFFFFFFFFFFFFFF)
         head = bytes(header)
         with self._lock:
             nonce = b"\x00\x00\x00\x00" + self._counter.to_bytes(8, "little")

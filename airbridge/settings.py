@@ -16,6 +16,7 @@ RESOLUTIONS = {            # label -> maximum picture size
 }
 FRAME_RATES = (30, 60)
 QUALITIES = {"speed": "Fastest (lowest delay)", "balanced": "Balanced", "quality": "Sharpest"}
+DELAYS = {"low": 40, "normal": 75, "smooth": 150}      # ms from capture to the TV showing it
 
 
 def _new_device_id() -> str:
@@ -34,6 +35,7 @@ class AppSettings:
     fps: int = 60
     bitrate_mbps: int = 20
     quality: str = "speed"
+    delay: str = "normal"
     show_cursor: bool = True
     adaptive_bitrate: bool = True
     device_id: str = field(default_factory=_new_device_id)
@@ -59,6 +61,8 @@ def load() -> AppSettings:
         settings.fps = 60
     if settings.quality not in QUALITIES:
         settings.quality = "speed"
+    if settings.delay not in DELAYS:
+        settings.delay = "normal"
     settings.bitrate_mbps = max(2, min(80, int(settings.bitrate_mbps)))
     if not SETTINGS_FILE.exists():
         save(settings)                   # persist the generated device id

@@ -3,7 +3,8 @@
     capture   grab the screen and encode it on the GPU for a few seconds
     stream    seal video packets and open them again over loopback
     ui        build the window without showing it
-    mirror    a short real session with the paired receiver (skipped by --selftest-offline)
+    discovery count the AirPlay receivers that answer   (skipped by --selftest-offline)
+    mirror    a short real session with the paired one  (skipped by --selftest-offline)
 
 Writes ``selftest.json`` into the AirBridge data folder (a windowed app has no
 console).  Useful after installing, and it is how release builds are verified.
@@ -117,6 +118,14 @@ def _ui_check() -> Dict[str, Any]:
             "window": f"{image.width()}x{image.height()}", "platform": app.platformName()}
 
 
+def _discovery_check() -> Dict[str, Any]:
+    """Count the receivers that answer (names and addresses are not written down)."""
+    from airbridge.discovery import scan
+
+    found = scan(4.0)
+    return {"receivers": len(found), "can_mirror": sum(1 for r in found if r.supports_mirroring)}
+
+
 def _mirror_check(seconds: float) -> Dict[str, Any]:
     from airbridge import settings
     from airbridge.sender.pairing import load_credentials
@@ -126,9 +135,10 @@ def _mirror_check(seconds: float) -> Dict[str, Any]:
     host = app.last_host
     if not host or not load_credentials(host):
         return {"skipped": "no paired receiver"}
-    stats = []
+    stats, lines = [], []
     sender = MirrorSender(host, StreamSettings(width=1280, height=720, bitrate_kbps=8000),
-                          Source(kind="screen", monitor_index=-1), on_stats=stats.append)
+                          Source(kind="screen", monitor_index=-1), on_stats=stats.append,
+                          log=lines.append)
     started = time.monotonic()
     sender.start()
     deadline = started + CONNECT_TIMEOUT + 20
@@ -139,7 +149,8 @@ def _mirror_check(seconds: float) -> Dict[str, Any]:
         time.sleep(seconds)
     state, error = sender.state, sender.error
     sender.stop()
-    out: Dict[str, Any] = {"state": state, "error": error, "seconds_to_connect": connected_after}
+    out: Dict[str, Any] = {"state": state, "error": error, "seconds_to_connect": connected_after,
+                           "session": next((line for line in lines if "negotiated" in line), None)}
     if stats:
         last = stats[-1]
         out.update(fps=round(last.fps, 1), mbit=round(last.bitrate_kbps / 1000, 2),
@@ -152,8 +163,9 @@ def run(seconds: float = 3.0, network: bool = True) -> int:
     result: Dict[str, Any] = {"version": __version__, "frozen": bool(getattr(sys, "frozen", False)),
                               "app_dir": str(APP_DIR)}
     for name, check in (("capture", lambda: _capture_check(seconds)), ("stream", _stream_check),
-                        ("ui", _ui_check), ("mirror", lambda: _mirror_check(seconds))):
-        if name == "mirror" and not network:
+                        ("ui", _ui_check), ("discovery", _discovery_check),
+                        ("mirror", lambda: _mirror_check(seconds))):
+        if name in ("discovery", "mirror") and not network:
             continue
         try:
             result[name] = check()

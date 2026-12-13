@@ -32,7 +32,9 @@ from airbridge.capture import (
 )
 from airbridge.sender.mirror import MirrorStream, MirrorStreamError, strip_parameter_sets
 from airbridge.sender.pairing import load_credentials, load_password
-from airbridge.sender.session import MirrorControl, SenderIdentity, SessionError
+from airbridge.sender.session import (MirrorControl, ReceiverClockUnavailable, SenderIdentity,
+                                      SessionError)
+from airbridge.sender.timing import DEFAULT_LEAD_MS, Timeline
 from airbridge.winperf import disable_power_throttling, raise_thread_priority
 
 
@@ -40,7 +42,7 @@ from airbridge.winperf import disable_power_throttling, raise_thread_priority
 CONNECT_TIMEOUT = 40.0    # reaching the receiver; one that is finishing a stalled session
                           # accepts nothing new for up to ~30 s
 SLOW_CONNECT = 3.0        # after this long, tell the UI we are waiting on the receiver
-CLOCK_TIMEOUT = 4.0       # no clock request heard by now -> something drops them
+CLOCK_TIMEOUT = 4.0       # (receivers using our clock) no request heard -> something drops them
 STREAM_TIMEOUT = 12.0     # the receiver heard our clock but still did not open the stream
 
 FIREWALL_MESSAGE = ("Windows Firewall is blocking AirBridge: the TV's clock requests "
@@ -59,6 +61,8 @@ class StreamSettings:
     show_cursor: bool = True
     adaptive_bitrate: bool = True
     min_bitrate_kbps: int = 3000
+    lead_ms: float = DEFAULT_LEAD_MS      # delay on the TV: frames are due this long after capture
+    own_clock: bool = False               # diagnostics: never use the receiver's clock
 
 
 @dataclass
@@ -187,22 +191,28 @@ class MirrorSender:
         if not credentials:
             raise SessionError("this Apple TV is not paired yet")
         self._set_state("connecting")
-        control = MirrorControl(self.host, credentials, load_password(self.host),
-                                identity=self.identity, log=self._log,
-                                on_event=self._handle_event)
         capture: Optional[CaptureProcess] = None
         stream: Optional[MirrorStream] = None
+        control = self._new_control(credentials, self.settings.own_clock)
         try:
-            if not await self._open_session(control):
+            try:
+                opened = await self._open_session(control)
+            except ReceiverClockUnavailable as exc:
+                self._log(f"{exc}; using this PC's clock instead")
+                control = self._new_control(credentials, own_clock=True)
+                opened = await self._open_session(control)
+            if not opened:
                 return                                      # stop() while still connecting
             out_key, _ = control.stream_keys()
             stream = MirrorStream(self.host, control.data_port, out_key,
                                   local_addr=control.conn.local_ip)
+            await control.start()
             capture = CaptureProcess(self._pipeline())
             capture.start()
             self._capture = capture
             self._started_at = time.monotonic()
-            pump = threading.Thread(target=self._pump, args=(capture, stream, control.clock),
+            pump = threading.Thread(target=self._pump,
+                                    args=(capture, stream, control.clock, control.timeline),
                                     name="airbridge-pump", daemon=True)
             pump.start()
             self._set_state("streaming")
@@ -214,6 +224,11 @@ class MirrorSender:
             if stream is not None:
                 stream.close()
             await control.close()
+
+    def _new_control(self, credentials: str, own_clock: bool) -> MirrorControl:
+        return MirrorControl(self.host, credentials, load_password(self.host),
+                             identity=self.identity, lead_ms=self.settings.lead_ms,
+                             own_clock=own_clock, log=self._log, on_event=self._handle_event)
 
     async def _open_session(self, control: MirrorControl) -> bool:
         """Negotiate the session, staying responsive to stop().  False if stop() was called."""
@@ -252,7 +267,8 @@ class MirrorSender:
                     pass
 
     async def _supervise(self, control: MirrorControl, pump: threading.Thread) -> None:
-        last_feedback = last_stats = time.monotonic()
+        last_stats = time.monotonic()
+        last_feedback = 0.0                                 # i.e. send the first one right away
         failures = 0
         while not self._stop.is_set():
             await asyncio.sleep(0.1)
@@ -300,14 +316,15 @@ class MirrorSender:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _pump(self, capture: CaptureProcess, stream: MirrorStream, clock) -> None:
+    def _pump(self, capture: CaptureProcess, stream: MirrorStream, clock,
+              timeline: Timeline) -> None:
         raise_thread_priority()
         s = self.settings
         config: Optional[VideoConfig] = None
         need_config = False
         target = current = int(s.bitrate_kbps)
         blocked = 0.0
-        window = calm_since = time.monotonic()
+        window = calm_since = heartbeat = time.monotonic()
         try:
             while not self._stop.is_set():
                 rec = capture.read_record()
@@ -324,23 +341,26 @@ class MirrorSender:
                     if config is None:
                         continue
                     capture_ns = clock.from_qpc(rec.ts_ns)
-                    ts64 = clock.to_stream64(capture_ns)      # NOT to_ntp64: see timing.py
+                    ts64 = timeline.stamp(capture_ns)         # when the TV shows it: see timing.py
                     if need_config:
                         stream.send_config(config.codec_data, config.width, config.height,
                                            config.hevc, ts64)
                         need_config = False
                     stream.send_frame(strip_parameter_sets(rec.payload, rec.hevc),
-                                      rec.keyframe, ts64)
+                                      rec.keyframe, ts64, timeline.clock_id)
                     with self._lock:
                         self._win_frames += 1
                         self._win_bytes += len(rec.payload)
                         self._win_latency_ns += max(0, clock.now_ns() - capture_ns)
                         self._frames_total += 1
 
+                    now = time.monotonic()
+                    if s.adaptive_bitrate and stream.last_send_seconds > 0.004:
+                        blocked += stream.last_send_seconds
+                    if now - heartbeat >= 1.0:
+                        stream.send_heartbeat()
+                        heartbeat = now
                     if s.adaptive_bitrate:
-                        if stream.last_send_seconds > 0.004:
-                            blocked += stream.last_send_seconds
-                        now = time.monotonic()
                         if now - window >= 1.0:
                             if blocked > 0.15:
                                 current = max(int(s.min_bitrate_kbps), int(current * 0.75))

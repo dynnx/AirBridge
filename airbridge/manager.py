@@ -16,7 +16,7 @@ from typing import Callable, Optional
 from airbridge.displays import Monitor, fit_size, list_monitors
 from airbridge.sender.session import SenderIdentity
 from airbridge.sender.streamer import MirrorSender, Source, StreamSettings, StreamStats
-from airbridge.settings import AppSettings
+from airbridge.settings import DELAYS, AppSettings
 from airbridge.vdisplay import DriverMissing, VirtualDisplay, VirtualDisplayError
 
 log = logging.getLogger("airbridge")
@@ -107,7 +107,7 @@ class SessionManager:
             settings = StreamSettings(
                 width=width, height=height, fps=app.fps, bitrate_kbps=app.bitrate_mbps * 1000,
                 quality=app.quality, show_cursor=app.show_cursor,
-                adaptive_bitrate=app.adaptive_bitrate)
+                adaptive_bitrate=app.adaptive_bitrate, lead_ms=DELAYS[app.delay])
             sender = MirrorSender(
                 host, settings, Source(kind="screen", monitor_handle=monitor.handle),
                 identity=SenderIdentity(device_id=app.device_id, name=app.sender_name),

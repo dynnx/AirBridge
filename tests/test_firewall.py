@@ -4,7 +4,6 @@ for netsh that only prints the arguments it received, so nothing on the system c
 """
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -42,14 +41,6 @@ class RuleCommand(unittest.TestCase):
         self.assertEqual(add, ["advfirewall", "firewall", "add", "rule", f"name={firewall.RULE_NAME}",
                                "dir=in", "action=allow", f"program={PROGRAM}", "protocol=udp",
                                "remoteip=localsubnet", "profile=any", "enable=yes"])
-
-    def test_the_installer_adds_exactly_the_same_rule(self):
-        script = (ROOT / "install.ps1").read_text(encoding="utf-8")
-        templates = re.findall(r"\$(?:delete|add) = '(.+?)' -f \$netsh, \$exe", script)
-        self.assertEqual(len(templates), 2)
-        commands = " & ".join(t.replace("{0}", self.netsh).replace("{1}", PROGRAM) for t in templates)
-        self.assertEqual(commands, firewall.rule_commands(PROGRAM))
-        self.assertIn("""('/c "{0} & {1}"' -f $delete, $add)""", script)
 
 
 if __name__ == "__main__":

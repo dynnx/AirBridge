@@ -45,9 +45,10 @@ def codec_header(size, hevc, ts64, w, h):
     return header
 
 
-def video_header(size, keyframe, ts64):
+def video_header(size, keyframe, ts64, clock_id):
     header = bytearray(HEADER_LEN)
     struct.pack_into("<IHHQ", header, 0, size, 0x1000 if keyframe else 0x0000, 0, ts64)
+    struct.pack_into("<Q", header, 40, clock_id)
     return header
 
 
@@ -139,11 +140,12 @@ async def main():
           f"setup keys={sorted(ctl.setup_info.keys())}")
     out_key, in_key = ctl.stream_keys()
     aead = ChaCha20Poly1305(out_key if args.key == "out" else in_key)
-    conv = ctl.clock.to_ntp64 if args.ts == "ntp" else ctl.clock.to_stream64
+    conv = ctl.clock.to_ntp64 if args.ts == "ntp" else ctl.timeline.stamp
 
     sock = socket.create_connection((args.host, ctl.data_port), timeout=5.0,
                                     source_address=(ctl.conn.local_ip, 0))
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    await ctl.start()
     loop = asyncio.get_running_loop()
     counter = 0
 
@@ -173,7 +175,7 @@ async def main():
             else:
                 au, key = frame
                 body = au if args.no_strip else strip_parameter_sets(au, config.hevc)
-                header = video_header(len(body), key, ts64)
+                header = video_header(len(body), key, ts64, ctl.timeline.clock_id)
                 encrypt = args.enc in ("video", "all")
                 label = f"video {'IDR' if key else 'P'} {len(body)}B"
             wire = seal(header, body) if encrypt else bytes(header) + body

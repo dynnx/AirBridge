@@ -1,21 +1,18 @@
-# AirBridge installer / updater for Windows 10 and 11.
+# AirBridge installer / updater for Windows 10 and 11.  No administrator rights needed.
 #
 #   irm https://raw.githubusercontent.com/dynnx/AirBridge/main/install.ps1 | iex
 #
 # What it does:
 #   1. downloads the latest release from GitHub and checks its SHA-256
-#   2. unpacks it to %LOCALAPPDATA%\Programs\AirBridge (no admin rights needed)
+#   2. unpacks it to %LOCALAPPDATA%\Programs\AirBridge
 #   3. creates Desktop and Start-menu shortcuts
-#   4. adds one Windows Firewall rule so the TV can reach AirBridge - the only step that
-#      asks for administrator permission; say No and AirBridge offers it again later
-#   5. starts AirBridge
+#   4. starts AirBridge
 #
 # Your pairing and settings live in %LOCALAPPDATA%\AirBridge and are kept across updates.
 #
 # Optional, set before running:
-#   $env:AIRBRIDGE_INSTALL_DIR    = 'D:\Apps\AirBridge'   install somewhere else
-#   $env:AIRBRIDGE_SKIP_FIREWALL  = '1'                   do not add the firewall rule
-#   $env:AIRBRIDGE_NO_LAUNCH      = '1'                   no shortcuts, do not start the app
+#   $env:AIRBRIDGE_INSTALL_DIR = 'D:\Apps\AirBridge'   install somewhere else
+#   $env:AIRBRIDGE_NO_LAUNCH   = '1'                   no shortcuts, do not start the app
 
 & {
     $ErrorActionPreference = 'Stop'
@@ -79,7 +76,6 @@
     }
 
     $exe = Join-Path $installDir 'AirBridge.exe'
-
     if ($env:AIRBRIDGE_NO_LAUNCH -ne '1') {
         $shell = New-Object -ComObject WScript.Shell
         foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
@@ -91,25 +87,10 @@
         }
     }
 
-    # Windows Firewall.  While mirroring, the TV sends clock packets back to this PC; without a
-    # rule Windows drops them and the picture never starts.  The rule is as narrow as it can be:
-    # inbound UDP, to AirBridge.exe only, from the local subnet only.
-    if ($env:AIRBRIDGE_SKIP_FIREWALL -ne '1') {
-        Write-Host '  Adding a Windows Firewall rule so the TV can reach AirBridge (Windows may ask for permission)...'
-        $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
-        try {
-            $delete = '"{0}" advfirewall firewall delete rule name=all program="{1}"' -f $netsh, $exe
-            $add = '"{0}" advfirewall firewall add rule name="AirBridge" dir=in action=allow program="{1}" protocol=udp remoteip=localsubnet profile=any enable=yes' -f $netsh, $exe
-            Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList ('/c "{0} & {1}"' -f $delete, $add) -Verb RunAs -WindowStyle Hidden -Wait
-        } catch { }
-        & $netsh advfirewall firewall show rule name="AirBridge" | Out-Null
-        if ($LASTEXITCODE -eq 0) { Write-Host '  Firewall rule added.' }
-        else { Write-Host '  Skipped - AirBridge will offer to add it the first time you connect.' -ForegroundColor Yellow }
-    }
-
     Write-Host ''
     Write-Host ("  AirBridge {0} is installed in {1}" -f $release.tag_name, $installDir) -ForegroundColor Green
     Write-Host '  Open it from the Start menu or the Desktop; it lives in the system tray.'
+    Write-Host '  If Windows asks whether AirBridge may use the network, either answer is fine.'
     Write-Host ''
     if ($env:AIRBRIDGE_NO_LAUNCH -ne '1') { Start-Process -FilePath $exe }
 }

@@ -1,5 +1,19 @@
-"""Sender clock and the AirPlay timing (NTP-style) responder.
+"""When should the receiver show a frame?  Clocks and presentation times for mirroring.
 
+Every video packet says when its picture is due.  Two things have to be right, and the
+receiver complains about neither - the picture just freezes or stutters:
+
+WHOSE CLOCK.  Current receivers (AirPlay feature 41, "PTP") run their own network clock and
+take video stamped on *that* timeline.  Each of their RTSP responses says what time it is
+over there, so nothing has to be sent back to this PC: ``ReceiverClock``.  Older receivers
+ask the sender for its time over UDP instead: ``SenderClock`` + ``TimingResponder`` (below).
+
+HOW FAR AHEAD.  A frame must reach the receiver *before* it is due.  Stamped with its bare
+capture time it is late by definition, so ``Timeline`` adds a small lead.  That lead is
+also the delay you see on the TV; the receiver is told about it as ``latencyMs``.
+
+The older, NTP-style exchange
+-----------------------------
 During mirroring the *receiver* polls the *sender* over UDP to learn the
 sender's clock; video timestamps in the mirror stream are expressed on that
 same clock.  The receiver sends 32-byte requests (0x80 0xd2 ...) to the
@@ -22,13 +36,17 @@ holds the rest for a moment that never comes.
 """
 from __future__ import annotations
 
+import collections
 import socket
 import struct
 import threading
 import time
+from typing import Deque, Mapping, Optional
 
 NTP_EPOCH_OFFSET = 2208988800  # seconds between 1900-01-01 and 1970-01-01
+DEFAULT_LEAD_MS = 75.0         # how far ahead of its capture a frame is due on the TV
 _NS = 1_000_000_000
+_U64 = 0xFFFFFFFFFFFFFFFF
 
 
 def _make_qpc_ns():
@@ -88,6 +106,61 @@ class SenderClock:
         """Video-header form: Q32.32 *without* the offset (see the module docstring)."""
         sec, rem = divmod(ns, _NS)
         return ((sec & 0xFFFFFFFF) << 32) | ((rem << 32) // _NS)
+
+
+class ReceiverClock:
+    """The receiver's clock, learned from the headers of its RTSP responses.
+
+        X-Apple-RequestReceivedTimestamp   receiver time (ms since it booted) when our
+                                           request arrived
+        X-Apple-ProcessingTime             ms it then took to answer
+
+    Their sum is the receiver's time when it sent the response.  By the time we read that,
+    a network delay has passed, so every sample is a little *behind* and never ahead: the
+    largest offset among the recent ones is the most accurate.
+    """
+
+    SAMPLES = 16        # one per /feedback (every 2 s), so clock drift ages out in ~30 s
+
+    def __init__(self, clock_id: int) -> None:
+        self.clock_id = int(clock_id) & _U64      # plists carry it as a signed integer
+        self.offset_ns: Optional[int] = None      # receiver clock minus SenderClock
+        self._offsets: Deque[int] = collections.deque(maxlen=self.SAMPLES)
+
+    def observe(self, headers: Mapping[str, str], received_ns: int) -> bool:
+        """Learn from one response read at ``received_ns`` (SenderClock time)."""
+        lowered = {str(name).lower(): value for name, value in headers.items()}
+        try:
+            milliseconds = int(lowered["x-apple-requestreceivedtimestamp"])
+            milliseconds += int(lowered.get("x-apple-processingtime") or 0)
+        except (KeyError, TypeError, ValueError):
+            return False
+        self._offsets.append(milliseconds * 1_000_000 - received_ns)
+        self.offset_ns = max(self._offsets)
+        return True
+
+
+class Timeline:
+    """Turns capture times into the presentation timestamps of video packets."""
+
+    def __init__(self, lead_ms: float = DEFAULT_LEAD_MS,
+                 receiver_clock: Optional[ReceiverClock] = None) -> None:
+        self.lead_ns = int(lead_ms * 1_000_000)
+        self.receiver_clock = receiver_clock
+        self._last = 0
+
+    @property
+    def clock_id(self) -> int:
+        """Identity of the clock the timestamps are on; 0 = the sender's (NTP-style)."""
+        return self.receiver_clock.clock_id if self.receiver_clock is not None else 0
+
+    def stamp(self, capture_ns: int) -> int:
+        """Header timestamp for a frame captured at ``capture_ns``; strictly increasing."""
+        due_ns = capture_ns + self.lead_ns
+        if self.receiver_clock is not None:
+            due_ns += self.receiver_clock.offset_ns or 0
+        self._last = max(self._last + 1, SenderClock.to_stream64(due_ns))
+        return self._last
 
 
 class TimingResponder:

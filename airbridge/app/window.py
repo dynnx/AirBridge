@@ -301,7 +301,11 @@ class MainWindow(QWidget):
         self.fps = Segmented([("30 fps", 30), ("60 fps", 60)], height=30)
         self.quality = Segmented([("Fastest", "speed"), ("Balanced", "balanced"), ("Sharpest", "quality")],
                                  height=30)
-        for picker in (self.resolution, self.fps, self.quality):
+        self.delay = Segmented([("Lowest", "low"), ("Normal", "normal"), ("Smoothest", "smooth")], height=30)
+        self.delay.setToolTip("How long after it happens the TV shows a frame: "
+                              + ", ".join(f"{ms} ms" for ms in settings_mod.DELAYS.values()) + ".\n"
+                              "Lowest needs a good network; go up if the picture stutters.")
+        for picker in (self.resolution, self.fps, self.quality, self.delay):
             picker.changed.connect(lambda _value: self._settings_changed())
         self.bitrate_slider = QSlider(Qt.Horizontal)
         self.bitrate_slider.setRange(2, 60)
@@ -318,7 +322,8 @@ class MainWindow(QWidget):
         bitrate_layout.addWidget(self.bitrate_slider, 1)
         bitrate_layout.addWidget(self.bitrate_label)
         for index, (text, widget) in enumerate((("Resolution", self.resolution), ("Frame rate", self.fps),
-                                                ("Encoder", self.quality), ("Bitrate", bitrate_box))):
+                                                ("TV delay", self.delay), ("Encoder", self.quality),
+                                                ("Bitrate", bitrate_box))):
             label = QLabel(text)
             label.setObjectName("rowlabel")
             grid.addWidget(label, index, 0)
@@ -471,6 +476,7 @@ class MainWindow(QWidget):
         self.resolution.set_value(self.app.resolution)
         self.fps.set_value(self.app.fps)
         self.quality.set_value(self.app.quality)
+        self.delay.set_value(self.app.delay)
         self.bitrate_slider.blockSignals(True)
         self.bitrate_slider.setValue(self.app.bitrate_mbps)
         self.bitrate_slider.blockSignals(False)
@@ -486,6 +492,7 @@ class MainWindow(QWidget):
         self.app.resolution = self.resolution.value()
         self.app.fps = int(self.fps.value())
         self.app.quality = self.quality.value()
+        self.app.delay = self.delay.value()
         self.app.monitor_device = self.monitor_combo.currentData() or ""
         settings_mod.save(self.app)
         self._update_picture_summary()
@@ -695,7 +702,7 @@ class MainWindow(QWidget):
 
         editable = state in (IDLE, ERROR)
         for widget in (self.device_button, self.mode, self.monitor_combo, self.resolution, self.fps,
-                       self.quality, self.bitrate_slider):
+                       self.quality, self.delay, self.bitrate_slider):
             widget.setEnabled(editable)
         if state in (PREPARING, CONNECTING, STREAMING):
             self._error_text = self._notice_text = ""

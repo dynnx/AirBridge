@@ -21,10 +21,13 @@ from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305  # noqa
 from airbridge.capture import FLAG_KEY, REC_VCODEC, REC_VIDEO, Record  # noqa: E402
 from airbridge.sender import mirror  # noqa: E402
 from airbridge.sender.mirror import HEADER_LEN, MirrorStream, strip_parameter_sets  # noqa: E402
+from airbridge.sender.session import supports_receiver_clock  # noqa: E402
 from airbridge.sender.streamer import MirrorSender  # noqa: E402
-from airbridge.sender.timing import NTP_EPOCH_OFFSET, SenderClock, TimingResponder  # noqa: E402
+from airbridge.sender.timing import (NTP_EPOCH_OFFSET, ReceiverClock, SenderClock,  # noqa: E402
+                                     Timeline, TimingResponder)
 
 NS = 1_000_000_000
+MS = 1_000_000
 
 
 def nal(kind: int, body: bytes = b"\x00\x01\x02") -> bytes:
@@ -52,9 +55,8 @@ class Timestamps(unittest.TestCase):
         self.assertEqual(SenderClock.to_stream64(NS + NS // 2), (1 << 32) | 0x80000000)
         self.assertEqual(SenderClock.to_stream64(7 * NS) >> 32, 7)
 
-    def test_frames_are_stamped_with_the_video_encoding(self):
-        """The regression that froze the picture: frames stamped with the timing encoding."""
-        capture_time = 36_312 * NS + 250_000_000
+    def pump(self, timeline, capture_time):
+        """Run three records through the real pump; returns [(kind, timestamp, clock id)]."""
 
         class FakeCapture:
             def __init__(self):
@@ -76,21 +78,49 @@ class Timestamps(unittest.TestCase):
                 self.sent = []
 
             def send_config(self, codec_data, width, height, hevc, ts64):
-                self.sent.append(("config", ts64))
+                self.sent.append(("config", ts64, None))
 
-            def send_frame(self, access_unit, keyframe, ts64):
-                self.sent.append(("key" if keyframe else "delta", ts64))
+            def send_frame(self, access_unit, keyframe, ts64, clock_id):
+                self.sent.append(("key" if keyframe else "delta", ts64, clock_id))
 
-        sender = MirrorSender("192.0.2.1")
+            def send_heartbeat(self):
+                self.sent.append(("heartbeat", None, None))
+
         stream = FakeStream()
-        sender._pump(FakeCapture(), stream, SenderClock())
+        MirrorSender("192.0.2.1")._pump(FakeCapture(), stream, SenderClock(), timeline)
+        self.assertEqual([kind for kind, _, _ in stream.sent], ["config", "key", "delta"])
+        return stream.sent
 
-        self.assertEqual([kind for kind, _ in stream.sent], ["config", "key", "delta"])
-        config_ts, key_ts, delta_ts = (ts for _, ts in stream.sent)
-        self.assertEqual(key_ts, SenderClock.to_stream64(capture_time))
-        self.assertEqual(config_ts, key_ts, "the config packet shares the first frame's timestamp")
-        self.assertEqual(delta_ts, SenderClock.to_stream64(capture_time + NS // 60))
-        self.assertEqual(key_ts >> 32, 36_312, "seconds must NOT include the 1900->1970 offset")
+    def test_frames_are_due_in_the_future_on_our_clock(self):
+        """Two ways to freeze the picture: the 1900 offset, and frames that are late by definition."""
+        captured = 36_312 * NS + 250 * MS
+        config, key, delta = self.pump(Timeline(75), captured)
+        self.assertEqual(key[1], SenderClock.to_stream64(captured + 75 * MS))
+        self.assertEqual(delta[1], SenderClock.to_stream64(captured + NS // 60 + 75 * MS))
+        self.assertEqual(config[1], key[1], "the config packet shares the first frame's timestamp")
+        self.assertEqual(key[1] >> 32, 36_312, "seconds must NOT include the 1900->1970 offset")
+        self.assertEqual((key[2], delta[2]), (0, 0), "0 = the sender's clock")
+
+    def test_frames_are_due_in_the_future_on_the_receivers_clock(self):
+        clock = ReceiverClock(0xFEDCBA9876543210)
+        captured = 36_312 * NS
+        # its clock read 654 790.000 s when ours read 36 310 s
+        self.assertTrue(clock.observe({"X-Apple-RequestReceivedTimestamp": "654789990",
+                                       "X-Apple-ProcessingTime": "10"}, 36_310 * NS))
+        _, key, delta = self.pump(Timeline(40, clock), captured)
+        self.assertEqual(key[1], SenderClock.to_stream64(654_792 * NS + 40 * MS))
+        self.assertGreater(delta[1], key[1])
+        self.assertEqual((key[2], delta[2]), (0xFEDCBA9876543210,) * 2)
+
+    def test_timestamps_never_repeat_or_go_back(self):
+        clock = ReceiverClock(1)
+        clock.observe({"x-apple-requestreceivedtimestamp": "5000"}, 0)
+        timeline = Timeline(75, clock)
+        first = timeline.stamp(1000 * MS)
+        clock.offset_ns -= 50 * MS                      # a correction larger than a frame interval
+        second = timeline.stamp(1016 * MS)
+        self.assertEqual(second, first + 1)
+        self.assertGreater(timeline.stamp(1100 * MS), second)
 
     def test_timing_replies_use_the_timing_encoding(self):
         clock = SenderClock()
@@ -116,6 +146,40 @@ class Timestamps(unittest.TestCase):
         self.assertLessEqual(received, sent)
         self.assertLessEqual(sent, SenderClock.to_ntp64(after))
         self.assertEqual(responder.requests, 1)
+
+
+class ReceiverClocks(unittest.TestCase):
+    def test_the_least_delayed_sample_wins(self):
+        clock = ReceiverClock(7)
+        for network_delay in (9, 2, 30, 4):             # our reading is late by the network delay
+            clock.observe({"X-Apple-RequestReceivedTimestamp": "1000000"}, (100_000 + network_delay) * MS)
+        self.assertEqual(clock.offset_ns, (1_000_000 - 100_002) * MS)
+
+    def test_old_samples_age_out(self):
+        clock = ReceiverClock(7)
+        clock.observe({"X-Apple-RequestReceivedTimestamp": "1000000"}, 0)
+        for _ in range(ReceiverClock.SAMPLES):
+            clock.observe({"X-Apple-RequestReceivedTimestamp": "999990"}, 0)
+        self.assertEqual(clock.offset_ns, 999_990 * MS)
+
+    def test_a_response_without_the_time_is_ignored(self):
+        clock = ReceiverClock(7)
+        self.assertFalse(clock.observe({"Server": "AirTunes/1005.13.2"}, 0))
+        self.assertFalse(clock.observe({"X-Apple-RequestReceivedTimestamp": "soon"}, 0))
+        self.assertIsNone(clock.offset_ns)
+
+    def test_clock_ids_are_unsigned_on_the_wire(self):
+        self.assertEqual(ReceiverClock(-0x0123456789ABCDF0).clock_id, 0xFEDCBA9876543210)
+
+    def test_which_receivers_offer_their_clock(self):
+        ptp = 1 << 41
+        for features, version, expected in ((ptp, "1005.13.2", True), (ptp, "354.54.6", True),
+                                            (ptp, "354.54.5", False), (ptp, "377.40.00", False),
+                                            (ptp, "220.68", False), (0, "1005.13.2", False)):
+            with self.subTest(features=features, version=version):
+                self.assertEqual(supports_receiver_clock({"features": features, "sourceVersion": version}),
+                                 expected)
+        self.assertFalse(supports_receiver_clock({}))
 
 
 class VideoPackets(unittest.TestCase):
@@ -170,6 +234,26 @@ class VideoPackets(unittest.TestCase):
             nonce = bytes(4) + index.to_bytes(8, "little")
             self.assertEqual(aead.decrypt(nonce, self.read(size), head), unit, "AAD is the header")
 
+    def test_frames_carry_the_clock_they_are_stamped_on(self):
+        self.stream.send_frame(nal(1), False, 5, 0xFEDCBA9876543210)
+        head = self.read(HEADER_LEN)
+        self.assertEqual(struct.unpack_from("<Q", head, 40)[0], 0xFEDCBA9876543210)
+        self.assertEqual((head[16:40], head[48:]), (bytes(24), bytes(80)))
+        ChaCha20Poly1305(self.key).decrypt(bytes(12), self.read(struct.unpack_from("<I", head, 0)[0]), head)
+
+    def test_heartbeats_are_empty_and_do_not_consume_a_nonce(self):
+        self.stream.send_frame(nal(5), True, 1)
+        self.stream.send_heartbeat()
+        self.stream.send_frame(nal(1), False, 2)
+        aead = ChaCha20Poly1305(self.key)
+        head = self.read(HEADER_LEN)
+        aead.decrypt(bytes(12), self.read(struct.unpack_from("<I", head, 0)[0]), head)
+        beat = self.read(HEADER_LEN)
+        self.assertEqual(beat, b"\x00\x00\x00\x00\x02\x00\x1e\x00" + bytes(HEADER_LEN - 8))
+        head = self.read(HEADER_LEN)
+        aead.decrypt(bytes(4) + (1).to_bytes(8, "little"),
+                     self.read(struct.unpack_from("<I", head, 0)[0]), head)
+
     def test_concurrent_senders_never_interleave_or_reuse_a_nonce(self):
         threads = [threading.Thread(target=lambda: [self.stream.send_frame(nal(1), False, 0)
                                                     for _ in range(25)]) for _ in range(4)]
@@ -185,9 +269,9 @@ class VideoPackets(unittest.TestCase):
 
 
 class AccessUnits(unittest.TestCase):
-    def test_parameter_sets_and_delimiters_are_removed(self):
+    def test_only_picture_data_is_sent(self):
         sps, pps, aud, sei, idr = nal(7), nal(8), nal(9), nal(6), nal(5, b"slice data")
-        self.assertEqual(strip_parameter_sets(aud + sps + pps + sei + idr), sei + idr)
+        self.assertEqual(strip_parameter_sets(aud + sps + pps + sei + idr + idr), idr + idr)
 
     def test_plain_slices_pass_through_untouched(self):
         unit = nal(1, b"p") + nal(1, b"q")

@@ -7,6 +7,11 @@ why AirBridge can send but not receive).
 These are notes from building a working sender, not a specification. Where something was
 learned the hard way, it says so.
 
+The timing part (section 3) was worked out with the help of
+[open-airplay](https://github.com/parsakhaz/open-airplay), whose notes on the receiver's clock
+and the presentation lead explained what we could not see from the sender. No code was taken
+from it; AirBridge's implementation is its own.
+
 ## 1. Pairing
 
 | | |
@@ -24,37 +29,79 @@ encrypted with Windows DPAPI.
 All requests travel over the pair-verified (encrypted) control connection on port 7000.
 
 ```
-SETUP   { isScreenMirroringSession: true, timingProtocol: "NTP", timingPort: <ours>,
-          deviceID, sessionUUID, model, name, … }              →  { eventPort }
+GET /info                                       →  features, sourceVersion
+SETUP   { isScreenMirroringSession: true, deviceID, sessionUUID, model, name, …,
+          timingProtocol: "PTP", timingPeerInfo: { ID, Addresses, … } }
+                                                →  { eventPort, skipRecord,
+                                                     timingPeerInfo: { ClockID, … } }
           open the event channel on eventPort
           (keys from "Events-Salt"; read/write infos swapped — the receiver owns it)
-RECORD
-SETUP   { streams: [ { type: 110, streamConnectionID: <random 62 bit>,
+SETUP   { streams: [ { type: 110, streamConnectionID: <random 62 bit>, latencyMs: 75,
                        timestampInfo: [SubSu, BePxT, AfPxT, BefEn, EmEnc] } ] }
-                                                               →  { streams: [ { dataPort } ] }
-          connect TCP to dataPort and start sending video
-POST /feedback every 2 s
+                                                →  { streams: [ { dataPort } ] }
+          connect TCP to dataPort
+RECORD    only if the first SETUP did not answer skipRecord: true
+          send video; POST /feedback right away and then every 2 s
 TEARDOWN
 ```
 
-**The clock comes first.** As soon as the first `SETUP` is answered, the TV starts sending
-32-byte timing requests over UDP to our `timingPort` — from a source port it never announces —
-and it answers the *second* `SETUP` only after it got replies. If the requests are dropped (a
-firewall with no rule for a freshly installed program is the usual reason) the TV waits about
-**30 seconds**, and during that time its AirPlay service answers nothing at all, not even the
-pair-verify of a new connection. AirBridge treats "no timing request heard 4 s into the stream
-`SETUP`" as a firewall block, and connects patiently afterwards.
+## 3. When is a frame due?
 
-## 3. Timing channel
+Every video packet carries the moment its picture should appear. This is the part that goes
+wrong silently: the receiver accepts and decrypts any timestamp, the connection stays up,
+`/feedback` answers 200 with an empty stream list, no event arrives — and the picture on the TV
+is **frozen**. Only someone looking at the TV can tell. Three things have to be right.
+
+### Whose clock
+
+**The receiver's, if it offers one** (AirPlay feature bit 41 and source version ≥ 354.54.6; the
+Apple TV 4K does). Ask for `timingProtocol: "PTP"`; the answer names the clock
+(`timingPeerInfo.ClockID`), and *every* RTSP response tells the time on it:
+
+```
+X-Apple-RequestReceivedTimestamp: 86400250      ms since the receiver booted
+X-Apple-ProcessingTime: 2                       ms until it answered
+```
+
+The sum is the receiver's time when the response left. No PTP packets have to be exchanged. Each
+reading is late by the network delay and never early, so the largest offset among the recent
+readings is the best one; repeated with every `/feedback`, they agree to about 0.2 ms here and
+follow clock drift. Nothing is ever sent back to the PC, so **no firewall opening is needed**.
+
+**Otherwise the sender's.** With `timingProtocol: "NTP"` and a `timingPort`, the receiver polls
+the sender over UDP:
 
 ```
 request   80 d2 00 07 | 00… (20 bytes) | transmit time (8)
 reply     80 d3 <seq> | 00 00 00 00 | origin = request's transmit (8) | receive (8) | transmit (8)
 ```
 
-Times are big-endian Q32.32. The TV's first request carries seconds = 2208988800 — a clock
-that starts at zero, plus the NTP 1900→1970 offset; after our first reply its requests carry
-*our* time, which is a handy sign that the replies are understood.
+Times are big-endian Q32.32 with the NTP 1900→1970 offset (2208988800 s) added — but the
+timestamps in the *video* packets must be **without** that offset. The receiver answers the
+stream `SETUP` only after its requests got replies; if a firewall drops them it waits about
+**30 seconds** and its AirPlay service answers nothing else meanwhile. AirBridge treats "no
+timing request heard after 4 s" as a firewall block, and connects patiently afterwards.
+
+### How far ahead
+
+A frame must arrive *before* it is due. Stamped with its bare capture time it is late by
+definition — it still has to be encoded, sent and decoded. So a frame is due at
+
+```
+capture time  +  lead          (75 ms by default; AirBridge offers 40 / 75 / 150)
+```
+
+and `latencyMs` in the stream `SETUP` tells the receiver the same number. The lead *is* the
+delay you see on the TV. Lower is snappier; too low, and frames miss their moment whenever the
+network hiccups.
+
+### On which clock, per packet
+
+Frame headers carry the `ClockID` next to the timestamp (0 for the sender's own clock). If the
+receiver changes clocks it says so on the event channel:
+`{ type: "updateTimingPeerInfo", value: { ClockID, … } }`.
+
+`tests/test_wire_format.py` pins all of this, because nothing else would notice a mistake.
 
 ## 4. Video packets
 
@@ -63,43 +110,30 @@ One TCP connection, packets back to back, each a **128-byte header in the clear*
 | Bytes | Field |
 |---|---|
 | 0–3 | body size, uint32 LE (for frames: ciphertext + 16-byte tag) |
-| 4 | opcode: `0` video frame, `1` video config |
+| 4 | opcode: `0` video frame, `1` video config, `2` heartbeat |
 | 5 | `0x10` on key frames |
-| 6–7 | `16 01` (H.264) or `1e 01` (HEVC) on config packets |
-| 8–15 | timestamp, uint64 LE, Q32.32 — see below |
-| 16–23, 40–47, 56–63 | picture width and height as float32 LE (config packets only) |
+| 6–7 | `16 01` (H.264) or `1e 01` (HEVC) on config packets, `1e 00` on heartbeats |
+| 8–15 | when the picture is due, uint64 LE, Q32.32 seconds (section 3) |
+| 16–23, 40–47, 56–63 | config packets: picture width and height as float32 LE |
+| 40–47 | frames: `ClockID` of the clock the timestamp is on, uint64 LE |
 
 - **Config body:** the `avcC` record, unencrypted. Sent before the first frame and sharing that
   frame's timestamp.
-- **Frame body:** the access unit as 4-byte-length-prefixed NAL units, with SPS/PPS/AUD removed
-  (they live in the config packet), sealed with **ChaCha20-Poly1305**:
+- **Frame body:** the slices of one picture as 4-byte-length-prefixed NAL units (parameter sets,
+  SEI and delimiters removed), sealed with **ChaCha20-Poly1305**:
   - key: HKDF-SHA512 of the pair-verify shared secret, salt `DataStream-Salt<streamConnectionID>`
     (the ID in decimal), info `DataStream-Output-Encryption-Key`
   - nonce: 4 zero bytes + a 64-bit little-endian counter that starts at 0 and counts frames
   - AAD: the 128-byte header
   - the 16-byte tag follows the ciphertext
+- **Heartbeat:** once a second, a header with no body. Not sealed, not counted.
 
 A wrong key, nonce layout or AAD makes the TV close the connection at exactly the offending
 packet, which makes a convenient test oracle (`scripts/probe_cipher.py`).
 
-**Trap 1 — framing.** The data connection is *not* wrapped in the 1024-byte HAP record framing
+**Trap — framing.** The data connection is *not* wrapped in the 1024-byte HAP record framing
 used by the control and event channels. If you wrap it, the TV keeps the connection open and
 swallows the bytes as one enormous bogus body: everything looks fine and the screen stays black.
-
-**Trap 2 — timestamps.** The video timestamp is the sender's clock in Q32.32 **without** the
-2208988800-second offset that the timing packets add:
-
-```
-sender clock            t  (AirBridge uses the time since boot)
-timing replies          seconds = t + 2208988800
-video packet headers    seconds = t
-```
-
-Put the offset into the video headers as well and the TV still accepts and decrypts every
-frame, but each one is dated decades ahead of its clock: one picture appears and then stays
-**frozen**. Nothing on the sender side reveals this — the connection stays up, `/feedback`
-answers 200 with an empty stream list either way, and no event arrives. Only a look at the TV
-does. `tests/test_wire_format.py` pins both encodings for that reason.
 
 ## 5. Latency notes
 

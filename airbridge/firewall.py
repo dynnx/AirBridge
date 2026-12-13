@@ -1,11 +1,11 @@
-"""Windows Firewall helper.
+"""Windows Firewall helper, for older receivers only.
 
-While mirroring, the Apple TV sends clock (timing) requests to a UDP port on this
-PC, from a different port every session.  Windows Firewall drops such unsolicited
-packets for programs it has no rule for; the TV then waits for the clock and the
-session never starts.  Windows normally asks ("Allow access?") the first time a
-program listens on the network; this module lets AirBridge add the rule itself when
-that question was missed or declined.
+Current receivers run the session on their own clock and never send anything back, so
+AirBridge needs no firewall opening with them (see sender/timing.py).  Receivers without
+a clock of their own send timing requests to a UDP port on this PC, from a different
+port every session.  Windows Firewall drops such unsolicited packets for programs it has
+no rule for; the receiver then waits for the clock and the session never starts.  This
+module lets AirBridge add the rule when that happens.
 
 The rule is as narrow as it can be while still working on any kind of network:
 inbound UDP, to this program only, from the local subnet only.
