@@ -5,8 +5,8 @@ the shortest delay the hardware allows.**
 
 AirBridge is a small tray app for Windows that speaks AirPlay 2 screen mirroring. It grabs the
 desktop on the GPU, encodes it with the graphics card's hardware encoder and sends it straight to
-the TV: about **1.2 ms** from "pixel on your screen" to "encrypted bytes on the network", at a
-steady **60 fps**.
+the TV: about **1.3 ms** from grabbing a frame to having it encrypted and on its way, at a steady
+**60 fps**.
 
 <p align="center">
   <img src="docs/mirror-live.png" width="330" alt="AirBridge mirroring a desktop to an Apple TV">
@@ -61,9 +61,12 @@ irm https://raw.githubusercontent.com/dynnx/AirBridge/main/uninstall.ps1 | iex
 | | |
 |---|---|
 | **PC** | Windows 10 or 11, 64-bit |
-| **Graphics** | An NVIDIA card with NVENC (GTX 900 series or newer). Other encoders are not wired up yet. |
+| **Graphics** | An NVIDIA card with a current driver (AirBridge uses its NVENC encoder). AMD and Intel encoders are not wired up yet. |
 | **Receiver** | Apple TV 4K on the same network. Developed against tvOS 27; other AirPlay 2 receivers are listed but untested. |
 | **Extend mode** | A virtual display driver — AirBridge offers to install the free, signed [Parsec Virtual Display Driver](https://github.com/nomi-san/parsec-vdd) when you first choose Extend. |
+
+So far AirBridge has been run on one PC (Windows 11, GeForce card) with one Apple TV 4K. Reports
+from other setups are welcome.
 
 ## Using it
 
@@ -99,9 +102,7 @@ Measured at 1080p60 on a desktop PC with a current NVIDIA card:
 |---|---|
 | Desktop grab → GPU scale → NVENC H.264 → bytes in the app | ≈ 1.2 ms |
 | Encrypt + hand to the network | ≈ 0.1 ms |
-| Frame pacing | exactly 60 fps |
-| Start (press → picture) | ≈ 0.3 s |
-| Stop | ≈ 0.1 s |
+| Frame pacing | 60 fps |
 
 Frames never leave the GPU between the desktop and the encoder, nothing is queued in the app,
 and every frame carries its true capture time. What remains is the network hop and the TV's own
@@ -119,6 +120,7 @@ you can. A few things that turned out to matter are written down in
 | "Windows Firewall is stopping the TV…" | Press **Allow** (Windows asks for permission once). The TV may then need up to half a minute before it answers again; AirBridge waits for it. |
 | "Waiting for … to respond" | The TV is busy finishing an earlier session, or asleep. It normally answers within 30 s. |
 | Stops right after starting | Another device may be AirPlaying to the TV. |
+| Blurry or blocky picture | Raise the bitrate under *Picture*; 20 Mbit/s is a good start for 1080p60. |
 | Stutter on Wi-Fi | Lower the bitrate or pick 720p; prefer Ethernet. |
 | Extend shows only a wallpaper | That is the new, empty screen — drag a window onto it. |
 | "No NVIDIA encoder" | See *Requirements*. |

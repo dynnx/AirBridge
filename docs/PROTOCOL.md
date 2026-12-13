@@ -90,16 +90,16 @@ swallows the bytes as one enormous bogus body: everything looks fine and the scr
 2208988800-second offset that the timing packets add:
 
 ```
-sender clock            t  (time since boot, like Apple's own senders)
+sender clock            t  (AirBridge uses the time since boot)
 timing replies          seconds = t + 2208988800
 video packet headers    seconds = t
 ```
 
 Put the offset into the video headers as well and the TV still accepts and decrypts every
-frame, shows the first one — and then the picture is **frozen**, because every later frame is
-decades away from "now" on its clock. Nothing on the sender side reveals this: the connection
-stays up, `/feedback` answers 200 with an empty stream list either way, and no event arrives.
-Only a look at the TV does. `tests/test_wire_format.py` pins both encodings for that reason.
+frame, but each one is dated decades ahead of its clock: one picture appears and then stays
+**frozen**. Nothing on the sender side reveals this — the connection stays up, `/feedback`
+answers 200 with an empty stream list either way, and no event arrives. Only a look at the TV
+does. `tests/test_wire_format.py` pins both encodings for that reason.
 
 ## 5. Latency notes
 

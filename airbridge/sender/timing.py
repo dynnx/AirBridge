@@ -11,9 +11,9 @@ same clock.  The receiver sends 32-byte requests (0x80 0xd2 ...) to the
 
 All three are big-endian Q32.32 timestamps.
 
-TWO ENCODINGS OF ONE CLOCK - getting this wrong freezes the picture.  Like Apple's
-own senders, the clock simply counts time since boot.  Timing packets carry it with
-the NTP 1900->1970 offset (2208988800 s) added to the seconds; the timestamps in the
+TWO ENCODINGS OF ONE CLOCK - getting this wrong freezes the picture.  The clock
+simply counts time since boot.  Timing packets carry it with the NTP 1900->1970
+offset (2208988800 s) added to the seconds; the timestamps in the
 video packet headers carry it *without* that offset.  The receiver removes the offset
 from what it learned over the timing channel before it compares.  A video timestamp
 that includes the offset therefore lies ~70 years in the receiver's future: it accepts
