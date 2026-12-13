@@ -3,6 +3,9 @@
     mirror   capture an existing monitor and send it to the receiver
     extend   plug in a virtual monitor, then mirror *that* - the TV becomes an
              extra desktop you can drag windows onto
+    extend via Moonlight
+             plug in the virtual monitor and leave the sending to Sunshine
+             (see sunshine.py); AirBridge only watches whether a device is connected
 
 All slow work (creating the virtual display, connecting, tearing down) runs on
 worker threads; progress is reported through the callbacks.
@@ -11,19 +14,27 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Callable, Optional
 
-from airbridge.displays import Monitor, fit_size, list_monitors
+from airbridge import sunshine
+from airbridge.displays import Monitor, find_monitor, fit_size, list_monitors
 from airbridge.sender.session import SenderIdentity
 from airbridge.sender.streamer import MirrorSender, Source, StreamSettings, StreamStats
-from airbridge.settings import DELAYS, AppSettings
-from airbridge.vdisplay import DriverMissing, VirtualDisplay, VirtualDisplayError
+from airbridge.settings import DELAYS, EXTRA_SCREENS, AppSettings
+from airbridge.vdisplay import DriverMissing, NoLongerWanted, VirtualDisplay, VirtualDisplayError
 
 log = logging.getLogger("airbridge")
 
 # state names reported to the UI
 IDLE, PREPARING, CONNECTING, STREAMING, STOPPING, ERROR = (
     "idle", "preparing", "connecting", "streaming", "stopping", "error")
+
+# details reported with STREAMING while extending over Moonlight
+MOONLIGHT_READY, MOONLIGHT_LIVE, MOONLIGHT_STALE = (
+    "moonlight-ready",      # the extra screen is there, no device is connected yet
+    "moonlight-live",       # a device is connected
+    "moonlight-stale")      # it connected before the extra screen existed and shows the main one
 
 
 class SessionManager:
@@ -40,6 +51,7 @@ class SessionManager:
         self.mode = ""
         self.host = ""
         self.error_kind = ""           # "", "password", "driver", "unpaired", "firewall"
+        self.via = "airplay"           # how the current session reaches the TV
         self.source_device = ""        # \\.\DISPLAYn currently being sent (for the preview)
 
     # ------------------------------------------------------------------ helpers
@@ -74,6 +86,7 @@ class SessionManager:
             self._generation += 1
             generation = self._generation
             self.mode, self.host, self.error_kind = mode, host, ""
+            self.via = app.extend_via if mode == "extend" else "airplay"
             self._emit(PREPARING, "Creating the extra display…" if mode == "extend" else "")
         threading.Thread(target=self._start_worker, args=(generation, host, mode, app),
                          name="airbridge-start", daemon=True).start()
@@ -90,17 +103,21 @@ class SessionManager:
 
     def _start_worker(self, generation: int, host: str, mode: str, app: AppSettings) -> None:
         try:
+            if self.via == "moonlight":
+                self._extend_over_moonlight(generation, app)
+                return
             max_w, max_h = app.max_size()
             if mode == "extend":
                 vdisplay = VirtualDisplay()
-                monitor = vdisplay.create(max_w, max_h, app.fps)
+                monitor = vdisplay.create(max_w, max_h, app.fps, wanted=lambda: self._wanted(generation))
                 self._vdisplay = vdisplay
                 width, height = fit_size(monitor.width, monitor.height, max_w, max_h)
             else:
                 monitor = self._pick_monitor(app)
                 width, height = fit_size(monitor.width, monitor.height, max_w, max_h)
-            if generation != self._generation or self.state == STOPPING:
-                self._cleanup_display()
+            if not self._wanted(generation):
+                if mode == "extend":
+                    self._discard(vdisplay)
                 return
             self.source_device = monitor.device
 
@@ -117,14 +134,65 @@ class SessionManager:
             log.info("starting %s: %s -> %dx%d@%d, %d Mbit/s", mode, monitor.device, width, height,
                      app.fps, app.bitrate_mbps)
             sender.start()
+        except NoLongerWanted:
+            pass
         except DriverMissing as exc:
-            self._cleanup_display()
-            self.error_kind = "driver"
-            self._emit(ERROR, str(exc))
+            if generation == self._generation:
+                self._cleanup_display()
+                self.error_kind = "driver"
+                self._emit(ERROR, str(exc))
         except Exception as exc:  # noqa: BLE001
-            log.exception("could not start the session")
+            log.exception("the session could not start or continue")
+            if generation == self._generation:     # otherwise it was stopped meanwhile
+                self._cleanup_display()
+                self._emit(ERROR, str(exc))
+
+    def _wanted(self, generation: int) -> bool:
+        """False once the session a worker is preparing was stopped (or replaced)."""
+        return generation == self._generation and self.state != STOPPING
+
+    def _discard(self, vdisplay: VirtualDisplay) -> None:
+        """Unplug a screen whose session was stopped while it was still being prepared."""
+        if self._vdisplay is vdisplay:
             self._cleanup_display()
-            self._emit(ERROR, str(exc))
+        else:
+            vdisplay.destroy()                     # does nothing if stop() got there first
+
+    # ------------------------------------------------------------------ Moonlight
+    def _extend_over_moonlight(self, generation: int, app: AppSettings) -> None:
+        """Plug in the extra screen, make sure Sunshine sends it, then watch until stop()."""
+        stale = sunshine.streaming()           # connected already: that device keeps the main screen
+        vdisplay = VirtualDisplay()
+        monitor = vdisplay.create(*EXTRA_SCREENS[app.extra_resolution], app.extra_refresh,
+                                  wanted=lambda: self._wanted(generation))
+        self._vdisplay = vdisplay
+        screen = sunshine.device_id(monitor.device)
+        log.info("extra screen for Moonlight: %s %dx%d@%d, %s", monitor.device, monitor.width,
+                 monitor.height, monitor.refresh, screen)
+        if sunshine.configured_output().lower() != screen and generation == self._generation:
+            self._emit(PREPARING, "Setting up Sunshine, about half a minute…")
+            if not sunshine.point_at(screen):
+                raise sunshine.SunshineError(
+                    "Sunshine was not set up. Choose Yes when Windows asks for permission.")
+            log.info("Sunshine now sends the extra screen")
+            stale = False                      # the restart ended any session
+        if not self._wanted(generation):
+            self._discard(vdisplay)
+            return
+        self.source_device = monitor.device
+        detail, missing = "", 0
+        while generation == self._generation and self.state in (PREPARING, STREAMING):
+            connected = sunshine.streaming()
+            stale = stale and connected
+            now = MOONLIGHT_STALE if stale else MOONLIGHT_LIVE if connected else MOONLIGHT_READY
+            if now != detail:
+                detail = now
+                self._emit(STREAMING, detail)
+            time.sleep(1.0)
+            # gone for good (Win+P, driver removed), not just the lock screen in between
+            missing = missing + 1 if find_monitor(monitor.device) is None else 0
+            if missing >= 5 and generation == self._generation and self.state == STREAMING:
+                raise VirtualDisplayError("the extra screen was disconnected")
 
     def _sender_state(self, generation: int, state: str, error: Optional[str]) -> None:
         if generation != self._generation:

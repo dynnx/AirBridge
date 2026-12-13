@@ -16,7 +16,8 @@ network is up to it.
 </p>
 
 - **Mirror** – the TV shows what your monitor shows.
-- **Extend** – the TV becomes a second screen you can drag windows onto.
+- **Extend** – the TV becomes a second screen you can drag windows onto, over AirPlay or, with
+  even less delay, [over Moonlight](#even-less-delay-extend-over-moonlight).
 - **Fast** – GPU capture → GPU scale → hardware H.264, nothing queued anywhere, 1 ms pacing.
 - **Adaptive** – if the network falls behind, the bitrate drops within a second and recovers later.
 - **Out of the way** – lives in the system tray; pairing is remembered; optional start with Windows.
@@ -64,6 +65,7 @@ irm https://raw.githubusercontent.com/dynnx/AirBridge/main/uninstall.ps1 | iex
 | **Graphics** | An NVIDIA card with a current driver (AirBridge uses its NVENC encoder). AMD and Intel encoders are not wired up yet. |
 | **Receiver** | Apple TV 4K on the same network. Developed against tvOS 27; other AirPlay 2 receivers are listed but untested. |
 | **Extend mode** | A virtual display driver — AirBridge offers to install the free, signed [Parsec Virtual Display Driver](https://github.com/nomi-san/parsec-vdd) when you first choose Extend. |
+| **Extend over Moonlight** | Optional: [Sunshine](https://github.com/LizardByte/Sunshine) on the PC and the free [Moonlight](https://moonlight-stream.org/) app on the TV. |
 
 So far AirBridge has been run on one PC (Windows 11, GeForce card) with one Apple TV 4K. Reports
 from other setups are welcome.
@@ -94,6 +96,32 @@ right-click it for quick actions. Closing the window keeps it running.
 
 While live, the window shows frames per second, the real bitrate and the *encode delay* — the
 time from grabbing a frame to handing its encrypted bytes to the network.
+
+## Even less delay: Extend over Moonlight
+
+AirPlay makes the TV hold every frame until a set moment. [Moonlight](https://moonlight-stream.org/),
+a free game-streaming app that also runs on Apple TV, shows each frame as soon as it is decoded.
+Its PC half is [Sunshine](https://github.com/LizardByte/Sunshine). On its own it sends your *main*
+screen; AirBridge adds the missing piece, an extra screen for it to send.
+
+<p align="center">
+  <img src="docs/extend-moonlight.png" width="300" alt="Extending the desktop over Moonlight">
+</p>
+
+1. Install Sunshine on the PC and Moonlight on the TV, and pair them (Moonlight shows a PIN, you
+   type it on Sunshine's page at `https://localhost:47990`).
+2. In AirBridge choose *Extend desktop* → *Send with: Moonlight* and press **Start**. The first
+   time, AirBridge sets one option in Sunshine, *Display Id*, and restarts it; Windows
+   asks for permission.
+3. On the TV, open Moonlight, pick the PC and choose **Desktop**.
+
+Good to know:
+
+- Press Start *before* connecting. A device that is already connected keeps your main screen.
+- While AirBridge's extra screen is off, Moonlight shows the main screen as it always did.
+- Moonlight moves the PC's sound to the TV. *Play Audio on Host PC* in its settings keeps it here.
+- Resolution, bitrate and frame pacing are set in Moonlight; pick the same resolution in both.
+- To undo the setting, clear *Display Id* on Sunshine's *Audio/Video* page.
 
 ## Speed
 
@@ -127,6 +155,7 @@ matter are written down in [docs/PROTOCOL.md](docs/PROTOCOL.md#5-latency-notes).
 | Blurry or blocky picture | Raise the bitrate under *Picture*; 20 Mbit/s is a good start for 1080p60. |
 | Stutter | *Picture → TV delay: Smoothest*, then a lower bitrate or 720p; prefer Ethernet. |
 | Extend shows only a wallpaper | That is the new, empty screen — drag a window onto it. |
+| Moonlight shows the main screen | It connected before the extra screen was there. End the session on the TV, then choose *Desktop* again. |
 | "No NVIDIA encoder" | See *Requirements*. |
 
 Log file: `%LOCALAPPDATA%\AirBridge\airbridge.log` (settings and the pairing live next to it).
@@ -158,7 +187,7 @@ Apple TV ◄── ChaCha20-Poly1305 frames over TCP ◄── airbridge (Python
 - **Video** – each frame is a 128-byte clear header plus H.264 NAL units sealed with
   ChaCha20-Poly1305 under a key derived from the pairing session.
 - **Extend** – a virtual monitor is plugged in while the session runs, captured like any other
-  screen and unplugged afterwards.
+  screen and unplugged afterwards. Over Moonlight, Sunshine does the capturing and sending.
 
 The details — the exact packet layout, how to learn the TV's clock, what the TV does when
 something is off — are in **[docs/PROTOCOL.md](docs/PROTOCOL.md)**. They took a while to find
@@ -184,6 +213,7 @@ airbridge/            Python package
   capture.py          GStreamer pipelines + the helper process
   manager.py          mirror / extend sessions
   vdisplay.py         virtual display driver control
+  sunshine.py         Extend over Moonlight: points Sunshine at the extra screen
   firewall.py         a Windows Firewall rule, for older receivers
 native/capture/       airbridge-capture.c – capture + hardware encode helper
 scripts/              stream.py, pair.py, capture_test.py, probe_cipher.py, build_release.py …

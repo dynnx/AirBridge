@@ -144,6 +144,7 @@ class StageView(QWidget):
         self._extra_pix: Optional[QPixmap] = None
         self._pc_label = "This PC"
         self._tv_label = "TV"
+        self._waiting = False                # live, but nobody is watching yet (Moonlight)
         self._grab_timer = QTimer(self)
         self._grab_timer.timeout.connect(self._grab)
         self._anim_timer = QTimer(self)
@@ -171,6 +172,12 @@ class StageView(QWidget):
             self._extra_pix = None
         self._retime()
         self._grab()
+
+    def set_waiting(self, waiting: bool) -> None:
+        """While live: the extra screen exists, but no device shows it yet."""
+        if waiting != self._waiting:
+            self._waiting = waiting
+            self.update()
 
     def set_screens(self, main: str, extra: str = "") -> None:
         """Device names (\\\\.\\DISPLAYn) of the PC display and, when extending, the extra one."""
@@ -270,15 +277,20 @@ class StageView(QWidget):
 
         self._draw_screen(p, left, self._main_pix, 0.35)
         if live and self._extra_pix is not None:
-            self._draw_screen(p, right, self._extra_pix, 0.0)
-            self._chip(p, right, "LIVE", theme.LIVE, pulse=True)
+            self._draw_screen(p, right, self._extra_pix, 0.35 if self._waiting else 0.0)
+            if self._waiting:
+                self._chip(p, right, "READY", theme.ACCENT)
+            else:
+                self._chip(p, right, "LIVE", theme.LIVE, pulse=True)
         else:
             path = QPainterPath()
             path.addRoundedRect(right, 10, 10)
             p.setBrush(QColor(theme.SURFACE))
             p.setPen(QPen(QColor(theme.TEXT_3), 1.2, Qt.DashLine))
             p.drawPath(path)
-            if live:
+            if live and self._waiting:
+                self._chip(p, right, "READY", theme.ACCENT)
+            elif live:
                 self._chip(p, right, "LIVE", theme.LIVE, pulse=True)
             elif self._state == "busy":
                 self._chip(p, right, "CONNECTING", theme.ACCENT)

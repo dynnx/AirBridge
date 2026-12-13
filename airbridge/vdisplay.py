@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import functools
 import hashlib
 import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from airbridge.displays import Monitor, extend_desktop, list_monitors, set_mode
 from airbridge.paths import APP_DIR
@@ -34,6 +35,8 @@ _IOCTL_ADD = 0x0022E004
 _IOCTL_REMOVE = 0x0022A008
 _IOCTL_UPDATE = 0x0022A00C
 _IOCTL_VERSION = 0x0022E010
+_REQUEST_TIMEOUT_MS = 8000
+_STATUS_PENDING = 0x103
 
 _DIGCF_PRESENT = 0x02
 _DIGCF_DEVICEINTERFACE = 0x10
@@ -44,6 +47,12 @@ _OPEN_EXISTING = 3
 _FILE_FLAGS = 0x80 | 0x20000000 | 0x40000000 | 0x80000000   # NORMAL|NO_BUFFERING|OVERLAPPED|WRITE_THROUGH
 _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
+# One screen is plugged in or out at a time: overlapping changes make the driver stall.
+_plugging = threading.RLock()
+# Buffers of requests the driver never finished.  It may still write to them, so they must
+# outlive the call; this list is all that keeps them from being freed.
+_unfinished: list = []
+
 
 class VirtualDisplayError(Exception):
     """Raised with a user-presentable message when the virtual monitor is unavailable."""
@@ -51,6 +60,10 @@ class VirtualDisplayError(Exception):
 
 class DriverMissing(VirtualDisplayError):
     """The virtual display driver is not installed."""
+
+
+class NoLongerWanted(VirtualDisplayError):
+    """The session was stopped before its screen was ready; nothing was left plugged in."""
 
 
 class _GUID(ctypes.Structure):
@@ -73,9 +86,10 @@ _ADAPTER_GUID = _GUID(0x00B41627, 0x04C4, 0x429E,
                       (ctypes.c_ubyte * 8)(0xA2, 0x6E, 0x02, 0x65, 0xCF, 0x50, 0xC8, 0xFA))
 
 
+@functools.lru_cache(maxsize=1)                  # declared once: several threads call these
 def _api():
-    setupapi = ctypes.windll.setupapi
-    kernel32 = ctypes.windll.kernel32
+    setupapi = ctypes.WinDLL("setupapi")
+    kernel32 = ctypes.WinDLL("kernel32")
     setupapi.SetupDiGetClassDevsW.restype = ctypes.c_void_p
     setupapi.SetupDiGetClassDevsW.argtypes = [ctypes.POINTER(_GUID), wt.LPCWSTR, wt.HWND, wt.DWORD]
     setupapi.SetupDiEnumDeviceInterfaces.restype = wt.BOOL
@@ -98,6 +112,8 @@ def _api():
     kernel32.GetOverlappedResultEx.restype = wt.BOOL
     kernel32.GetOverlappedResultEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
                                                ctypes.POINTER(wt.DWORD), wt.DWORD, wt.BOOL]
+    kernel32.CancelIoEx.restype = wt.BOOL
+    kernel32.CancelIoEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     return setupapi, kernel32
 
@@ -144,7 +160,7 @@ def driver_installed() -> bool:
     handle = _open_device()
     if handle is None:
         return False
-    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+    _api()[1].CloseHandle(handle)
     return True
 
 
@@ -155,6 +171,7 @@ class VirtualDisplay:
         self._handle: Optional[int] = None
         self._index: Optional[int] = None
         self._lock = threading.Lock()
+        self._succeeded = False
         self._alive = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.monitor: Optional[Monitor] = None
@@ -162,21 +179,33 @@ class VirtualDisplay:
     # ------------------------------------------------------------------ driver I/O
     def _ioctl(self, code: int, payload: bytes = b"") -> int:
         _, kernel32 = _api()
-        if self._handle is None:
-            raise VirtualDisplayError("virtual display driver is not open")
         in_buffer = (ctypes.c_ubyte * 32)()
         for i, value in enumerate(payload[:32]):
             in_buffer[i] = value
         out = wt.DWORD(0)
         overlapped = _Overlapped()
         overlapped.hEvent = kernel32.CreateEventW(None, True, False, None)
+        transferred = wt.DWORD(0)
+
+        def finished(timeout_ms: int) -> bool:
+            """Wait for the request; False only while the driver still owns the buffers."""
+            self._succeeded = bool(kernel32.GetOverlappedResultEx(
+                self._handle, ctypes.byref(overlapped), ctypes.byref(transferred), timeout_ms, False))
+            return self._succeeded or overlapped.Internal != _STATUS_PENDING
+
         try:
             with self._lock:
+                if self._handle is None:
+                    raise VirtualDisplayError("virtual display driver is not open")
                 kernel32.DeviceIoControl(self._handle, code, in_buffer, 32, ctypes.byref(out), 4,
                                          None, ctypes.byref(overlapped))
-                transferred = wt.DWORD(0)
-                ok = kernel32.GetOverlappedResultEx(self._handle, ctypes.byref(overlapped),
-                                                    ctypes.byref(transferred), 5000, False)
+                done = finished(_REQUEST_TIMEOUT_MS)
+                ok = done and self._succeeded
+                if not done:
+                    # Never just walk away: the driver writes to these buffers when it gets there.
+                    kernel32.CancelIoEx(self._handle, ctypes.byref(overlapped))
+                    if not finished(2000):
+                        _unfinished.append((in_buffer, out, overlapped))
         finally:
             kernel32.CloseHandle(overlapped.hEvent)
         if not ok:
@@ -193,8 +222,21 @@ class VirtualDisplay:
 
     # ------------------------------------------------------------------ public
     def create(self, width: int = 1920, height: int = 1080, refresh: int = 60,
-               timeout: float = 10.0) -> Monitor:
-        """Plug in a virtual monitor running ``width`` x ``height`` @ ``refresh``."""
+               timeout: float = 10.0, wanted: Callable[[], bool] = lambda: True) -> Monitor:
+        """Plug in a virtual monitor running ``width`` x ``height`` @ ``refresh``.
+
+        ``wanted`` is asked before and after: when it says no, the screen is gone again before
+        the next one can be created, and NoLongerWanted is raised.
+        """
+        with _plugging:
+            if wanted():
+                monitor = self._create(width, height, refresh, timeout)
+                if wanted():
+                    return monitor
+                self._destroy()
+            raise NoLongerWanted("stopped")
+
+    def _create(self, width: int, height: int, refresh: int, timeout: float) -> Monitor:
         before = {m.device.lower() for m in list_monitors()}
         self._handle = _open_device()
         if self._handle is None:
@@ -235,7 +277,11 @@ class VirtualDisplay:
             raise
 
     def destroy(self) -> None:
-        """Unplug the virtual monitor and release the driver."""
+        """Unplug the virtual monitor and release the driver.  Harmless when already done."""
+        with _plugging:
+            self._destroy()
+
+    def _destroy(self) -> None:
         if self._handle is not None and self._index is not None:
             try:
                 index = self._index & 0xFFFF
@@ -250,8 +296,9 @@ class VirtualDisplay:
             thread.join(timeout=1.0)
         self._thread = None
         if self._handle is not None:
-            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self._handle))
-            self._handle = None
+            with self._lock:                   # not while a late keep-alive still uses it
+                _api()[1].CloseHandle(self._handle)
+                self._handle = None
         self.monitor = None
 
 

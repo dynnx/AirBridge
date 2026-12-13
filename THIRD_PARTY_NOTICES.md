@@ -21,6 +21,8 @@ linked above and, for the exact Windows builds, from [MSYS2](https://packages.ms
 **Not bundled:** *Extend* mode uses the [Parsec Virtual Display Driver](https://github.com/nomi-san/parsec-vdd)
 (proprietary freeware by Parsec Cloud, Inc.). AirBridge only downloads the official installer
 from Parsec's servers when you ask it to, and verifies its checksum before running it.
+*Extend over Moonlight* works with [Sunshine](https://github.com/LizardByte/Sunshine) (GPL-3.0) if you
+have installed it; AirBridge contains none of its code and only sets one of its options.
 
 AirPlay, Apple TV and HomeKit are trademarks of Apple Inc. AirBridge is an independent project
 and is not affiliated with, endorsed by, or supported by Apple. It contains no Apple code and

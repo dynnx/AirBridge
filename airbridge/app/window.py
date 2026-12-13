@@ -33,13 +33,15 @@ from PySide6.QtWidgets import (
 
 from airbridge import firewall
 from airbridge import settings as settings_mod
+from airbridge import sunshine
 from airbridge import vdisplay
 from airbridge.app import theme
 from airbridge.app.widgets import DeviceButton, DisclosureButton, InfoBar, Segmented, StageView
 from airbridge.app.workers import DriverInstallWorker, PairingWorker, ScanWorker
 from airbridge.discovery import Receiver
 from airbridge.displays import list_monitors, side_of_primary
-from airbridge.manager import CONNECTING, ERROR, IDLE, PREPARING, STOPPING, STREAMING, SessionManager
+from airbridge.manager import (CONNECTING, ERROR, IDLE, MOONLIGHT_READY, MOONLIGHT_STALE, PREPARING,
+                               STOPPING, STREAMING, SessionManager)
 from airbridge.paths import APP_DIR
 from airbridge.sender.pairing import known_receivers, load_credentials, store_password
 from airbridge.sender.streamer import StreamStats
@@ -236,6 +238,7 @@ class MainWindow(QWidget):
         self._firewall_rule_added = False     # we added the rule and it has not worked since
         self._extend_hint = ""
         self._live_since = 0.0
+        self._sunshine = sunshine.installed()     # Moonlight's PC half: offers "Send with"
         self._chrome_applied = False
         self._clock = QTimer(self)
         self._clock.setInterval(1000)
@@ -281,6 +284,22 @@ class MainWindow(QWidget):
         self.mode.changed.connect(self._mode_changed)
         root.addWidget(self.mode)
 
+        self.via_row = QWidget()
+        self.via_row.setObjectName("plain")
+        via_layout = QHBoxLayout(self.via_row)
+        via_layout.setContentsMargins(2, 0, 2, 0)
+        via_layout.setSpacing(12)
+        via_label = QLabel("Send with")
+        via_label.setObjectName("rowlabel")
+        via_label.setFixedWidth(78)
+        self.via = Segmented([("AirPlay", "airplay"), ("Moonlight", "moonlight")], height=30)
+        self.via.setToolTip("AirPlay: nothing to install on the TV.\n"
+                            "Moonlight: less delay; needs the free Moonlight app on the TV.")
+        self.via.changed.connect(self._via_changed)
+        via_layout.addWidget(via_label)
+        via_layout.addWidget(self.via, 1)
+        root.addWidget(self.via_row)
+
         self.monitor_combo = QComboBox()
         self.monitor_combo.currentIndexChanged.connect(self._settings_changed)
         root.addWidget(self.monitor_combo)
@@ -305,7 +324,11 @@ class MainWindow(QWidget):
         self.delay.setToolTip("How long after it happens the TV shows a frame: "
                               + ", ".join(f"{ms} ms" for ms in settings_mod.DELAYS.values()) + ".\n"
                               "Lowest needs a good network; go up if the picture stutters.")
-        for picker in (self.resolution, self.fps, self.quality, self.delay):
+        self.extra_resolution = Segmented([(name, name) for name in settings_mod.EXTRA_SCREENS], height=30)
+        self.extra_refresh = Segmented([(f"{hz} Hz", hz) for hz in settings_mod.EXTRA_REFRESH], height=30)
+        self.extra_refresh.setToolTip("60 Hz suits an Apple TV; 144 Hz is for devices that show 120 fps.")
+        for picker in (self.resolution, self.fps, self.quality, self.delay, self.extra_resolution,
+                       self.extra_refresh):
             picker.changed.connect(lambda _value: self._settings_changed())
         self.bitrate_slider = QSlider(Qt.Horizontal)
         self.bitrate_slider.setRange(2, 60)
@@ -321,13 +344,17 @@ class MainWindow(QWidget):
         bitrate_layout.setContentsMargins(0, 0, 0, 0)
         bitrate_layout.addWidget(self.bitrate_slider, 1)
         bitrate_layout.addWidget(self.bitrate_label)
-        for index, (text, widget) in enumerate((("Resolution", self.resolution), ("Frame rate", self.fps),
-                                                ("TV delay", self.delay), ("Encoder", self.quality),
-                                                ("Bitrate", bitrate_box))):
+        self._picture_rows = []                # (is it a Moonlight row?, label, control)
+        for index, (text, widget, moonlight) in enumerate((
+                ("Resolution", self.resolution, False), ("Frame rate", self.fps, False),
+                ("TV delay", self.delay, False), ("Encoder", self.quality, False),
+                ("Bitrate", bitrate_box, False),
+                ("Resolution", self.extra_resolution, True), ("Refresh rate", self.extra_refresh, True))):
             label = QLabel(text)
             label.setObjectName("rowlabel")
             grid.addWidget(label, index, 0)
             grid.addWidget(widget, index, 1)
+            self._picture_rows.append((moonlight, label, widget))
         self.picture_panel.hide()
         root.addWidget(self.picture_panel)
 
@@ -382,9 +409,23 @@ class MainWindow(QWidget):
             settings_mod.save(self.app)
         self._update_device_button()
 
+    def extend_uses_moonlight(self) -> bool:
+        return self.app.extend_via == "moonlight" and self._sunshine
+
+    def moonlight(self) -> bool:
+        """True if Start would extend the desktop and leave the sending to Sunshine."""
+        return self.app.mode == "extend" and self.extend_uses_moonlight()
+
+    def target_name(self) -> str:
+        """Where the picture goes, for the tray menu and tooltip ("" = no TV chosen yet)."""
+        receiver = self.current_receiver()
+        return "Moonlight" if self.moonlight() else receiver.name if receiver else ""
+
     def _update_device_button(self) -> None:
         receiver = self.current_receiver()
-        if receiver is None:
+        if self.moonlight():
+            self.device_button.set_texts("Moonlight", "Open the app on your TV and choose Desktop")
+        elif receiver is None:
             searching = self._scan is not None and self._scan.isRunning()
             self.device_button.set_texts(
                 "Looking for AirPlay devices…" if searching else "No AirPlay device found",
@@ -469,6 +510,7 @@ class MainWindow(QWidget):
         self.monitor_combo.setCurrentIndex(max(0, index))
         self.monitor_combo.blockSignals(False)
         self._monitor_count = len(monitors)
+        self._sunshine = sunshine.installed()
         self._update_mode_ui()
 
     def _apply_settings_to_ui(self) -> None:
@@ -477,6 +519,9 @@ class MainWindow(QWidget):
         self.fps.set_value(self.app.fps)
         self.quality.set_value(self.app.quality)
         self.delay.set_value(self.app.delay)
+        self.via.set_value(self.app.extend_via)
+        self.extra_resolution.set_value(self.app.extra_resolution)
+        self.extra_refresh.set_value(self.app.extra_refresh)
         self.bitrate_slider.blockSignals(True)
         self.bitrate_slider.setValue(self.app.bitrate_mbps)
         self.bitrate_slider.blockSignals(False)
@@ -485,14 +530,19 @@ class MainWindow(QWidget):
         self._update_mode_ui()
 
     def _update_picture_summary(self) -> None:
-        self.picture_button.set_summary(
-            f"{self.app.resolution}  ·  {self.app.fps} fps  ·  {self.app.bitrate_mbps} Mbit/s")
+        if self.moonlight():
+            self.picture_button.set_summary(f"{self.app.extra_resolution}  ·  {self.app.extra_refresh} Hz")
+        else:
+            self.picture_button.set_summary(
+                f"{self.app.resolution}  ·  {self.app.fps} fps  ·  {self.app.bitrate_mbps} Mbit/s")
 
     def _settings_changed(self) -> None:
         self.app.resolution = self.resolution.value()
         self.app.fps = int(self.fps.value())
         self.app.quality = self.quality.value()
         self.app.delay = self.delay.value()
+        self.app.extra_resolution = self.extra_resolution.value()
+        self.app.extra_refresh = int(self.extra_refresh.value())
         self.app.monitor_device = self.monitor_combo.currentData() or ""
         settings_mod.save(self.app)
         self._update_picture_summary()
@@ -512,20 +562,32 @@ class MainWindow(QWidget):
 
     def _mode_changed(self, _value=None) -> None:
         self.app.mode = self.mode.value()
+        self._error_text = self._notice_text = ""     # they were about the other mode
+        settings_mod.save(self.app)
+        self._update_mode_ui()
+        self._render_state(self.manager.state, self.manager.detail)
+
+    def _via_changed(self, _value=None) -> None:
+        self.app.extend_via = self.via.value()
+        self._error_text = self._notice_text = ""
         settings_mod.save(self.app)
         self._update_mode_ui()
         self._render_state(self.manager.state, self.manager.detail)
 
     def _update_mode_ui(self) -> None:
-        extend = self.app.mode == "extend"
+        extend, moonlight = self.app.mode == "extend", self.moonlight()
         self.monitor_combo.setVisible(not extend and getattr(self, "_monitor_count", 1) > 1)
+        self.via_row.setVisible(extend and self._sunshine)
+        for for_moonlight, label, control in self._picture_rows:
+            label.setVisible(for_moonlight == moonlight)
+            control.setVisible(for_moonlight == moonlight)
         self.stage.set_mode(self.app.mode)
-        self._sync_stage()
+        self._update_picture_summary()
+        self._update_device_button()           # also refreshes the stage
         self._refresh_notice()
 
     def _sync_stage(self) -> None:
-        receiver = self.current_receiver()
-        self.stage.set_labels("This PC", receiver.name if receiver else "TV")
+        self.stage.set_labels("This PC", self.target_name() or "TV")
         live_source = self.manager.source_device if self.manager.state == STREAMING else ""
         if self.app.mode == "extend":
             self.stage.set_screens("", live_source)
@@ -545,6 +607,14 @@ class MainWindow(QWidget):
             self.infobar.show_message("error", self._error_text)
         elif self._notice_text:
             self.infobar.show_message("info", self._notice_text)
+        elif self.manager.state == STREAMING and self.manager.detail == MOONLIGHT_READY:
+            self.infobar.show_message(
+                "info", "On the TV, open Moonlight, pick this PC and choose Desktop. This PC's sound "
+                        "moves to the TV while it is connected.")
+        elif self.manager.state == STREAMING and self.manager.detail == MOONLIGHT_STALE:
+            self.infobar.show_message(
+                "warn", "Moonlight connected before the extra screen was there, so it shows your main "
+                        "screen. End the session on the TV and choose Desktop again.")
         elif self.app.mode == "extend" and self.manager.state == STREAMING and self._extend_hint:
             self.infobar.show_message("info", self._extend_hint)
         elif (self.app.mode == "extend" and self.manager.state in (IDLE, ERROR)
@@ -625,19 +695,34 @@ class MainWindow(QWidget):
         if mode in ("mirror", "extend") and mode != self.app.mode:
             self.mode.set_value(mode)
             self._mode_changed()
-        receiver = self.current_receiver()
-        if receiver is None:
-            self._show_error("No AirPlay device selected yet.")
-            return
-        if not load_credentials(receiver.address) and not self.pair_current():
-            return
+        receiver, moonlight = self.current_receiver(), self.moonlight()
+        if self.app.extend_via == "moonlight" and not self._sunshine:
+            self.app.extend_via = "airplay"       # Sunshine was uninstalled meanwhile
+        if not moonlight:
+            if receiver is None:
+                self._show_error("No AirPlay device selected yet.")
+                return
+            if not load_credentials(receiver.address) and not self.pair_current():
+                return
         if self.app.mode == "extend" and not vdisplay.driver_installed():
             self._clear_messages()
+            return
+        if moonlight and not sunshine.ready() and not self._confirm_sunshine():
             return
         self._error_handled = ""
         self._clear_messages()
         self._settings_changed()
-        self.manager.start(receiver.address, self.app.mode, self.app)
+        self.manager.start(receiver.address if receiver else "", self.app.mode, self.app)
+
+    def _confirm_sunshine(self) -> bool:
+        """The one-time change to Sunshine's settings; never made without asking."""
+        answer = QMessageBox.question(
+            self, "Set up Sunshine",
+            "AirBridge will tell Sunshine to send the extra screen, and restart Sunshine (about half "
+            "a minute). This is needed once.\n\nWhile the extra screen is off, Moonlight shows your "
+            "main screen as before. Windows may ask for administrator permission.\n\nContinue?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        return answer == QMessageBox.Yes
 
     def stop(self) -> None:
         self.manager.stop()
@@ -658,18 +743,20 @@ class MainWindow(QWidget):
             self._handle_error()
 
     def _render_state(self, state: str, detail: str) -> None:
-        receiver = self.current_receiver()
-        name = receiver.name if receiver else "the TV"
+        receiver, moonlight = self.current_receiver(), self.moonlight()
+        name = receiver.name if receiver and not moonlight else "the TV"
         extend = self.app.mode == "extend"
         idle_text = "Start extended display" if extend else "Start mirroring"
+        waiting = state == STREAMING and detail in (MOONLIGHT_READY, MOONLIGHT_STALE)
 
         stage_state, tray = {
             IDLE: ("idle", "idle"), PREPARING: ("busy", "busy"), CONNECTING: ("busy", "busy"),
             STREAMING: ("live", "streaming"), STOPPING: ("busy", "busy"), ERROR: ("idle", "error"),
         }.get(state, ("idle", "idle"))
+        self.stage.set_waiting(waiting)
         self.stage.set_state(stage_state)
 
-        if state == STREAMING:
+        if state == STREAMING and not waiting:
             self._firewall_rule_added = False
             if not self._clock.isActive():
                 self._live_since = time.monotonic()
@@ -680,7 +767,11 @@ class MainWindow(QWidget):
             self._extend_hint = ""
             self._clock.stop()
             self.telemetry.setText("")
-            if state == PREPARING:
+            if waiting:
+                stale = detail == MOONLIGHT_STALE
+                self._set_status("Moonlight shows your main screen" if stale else "Extra screen ready",
+                                 theme.WARN if stale else theme.ACCENT)
+            elif state == PREPARING:
                 self._set_status(detail or "Getting ready…", theme.ACCENT)
             elif state == CONNECTING and detail == "waiting":
                 self._set_status(f"Waiting for {name} to respond…", theme.ACCENT)
@@ -701,9 +792,10 @@ class MainWindow(QWidget):
         self.start_button.style().polish(self.start_button)
 
         editable = state in (IDLE, ERROR)
-        for widget in (self.device_button, self.mode, self.monitor_combo, self.resolution, self.fps,
-                       self.quality, self.delay, self.bitrate_slider):
+        for widget in (self.mode, self.via, self.monitor_combo, self.resolution, self.fps, self.quality,
+                       self.delay, self.bitrate_slider, self.extra_resolution, self.extra_refresh):
             widget.setEnabled(editable)
+        self.device_button.setEnabled(editable and not moonlight)
         if state in (PREPARING, CONNECTING, STREAMING):
             self._error_text = self._notice_text = ""
         self._sync_stage()
@@ -720,8 +812,8 @@ class MainWindow(QWidget):
 
     def _tick(self) -> None:
         elapsed = int(time.monotonic() - self._live_since)
-        receiver = self.current_receiver()
-        where = f" on {receiver.name}" if receiver else ""
+        target = self.target_name()
+        where = f" on {target}" if target else ""
         self._set_status(f"Live{where}  ·  {elapsed // 60}:{elapsed % 60:02d}", theme.LIVE)
 
     def _handle_error(self) -> None:

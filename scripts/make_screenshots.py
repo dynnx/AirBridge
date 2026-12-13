@@ -20,7 +20,7 @@ from airbridge import settings as settings_mod  # noqa: E402
 from airbridge.app import theme, widgets, window as window_mod  # noqa: E402
 from airbridge.discovery import Receiver  # noqa: E402
 from airbridge.settings import AppSettings  # noqa: E402
-from airbridge.manager import IDLE, STREAMING  # noqa: E402
+from airbridge.manager import IDLE, MOONLIGHT_READY, STREAMING  # noqa: E402
 from airbridge.sender.streamer import StreamStats  # noqa: E402
 
 DOCS = ROOT / "docs"
@@ -96,6 +96,7 @@ def main() -> None:
     # default settings, and never touch the real settings file
     settings_mod.load = lambda: AppSettings(device_id="02:00:00:00:00:01")
     settings_mod.save = lambda settings: None
+    window_mod.sunshine.installed = lambda: False
 
     win = window_mod.MainWindow()
     win.receivers = {"demo": Receiver(name="Living Room", address="demo",
@@ -143,6 +144,20 @@ def main() -> None:
     set_live(True, StreamStats(fps=60.0, bitrate_kbps=11800, latency_ms=1.2, width=1920, height=1080))
     win._refresh_notice()
     shot("extend-live.png")
+
+    set_live(False)
+    win._sunshine = True
+    win.via.set_value("moonlight")
+    win._via_changed()
+    win.manager.state, win.manager.detail = STREAMING, MOONLIGHT_READY
+    win.manager.source_device = r"\\.\DISPLAY2"
+    win._on_state(STREAMING, MOONLIGHT_READY)
+    win.stage._grab()
+    shot("extend-moonlight.png")
+    win.manager.detail = ""
+    win.via.set_value("airplay")
+    win._via_changed()
+    win._sunshine = False
 
     set_live(False)
     set_mode("mirror")

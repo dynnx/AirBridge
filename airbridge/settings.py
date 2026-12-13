@@ -17,6 +17,13 @@ RESOLUTIONS = {            # label -> maximum picture size
 FRAME_RATES = (30, 60)
 QUALITIES = {"speed": "Fastest (lowest delay)", "balanced": "Balanced", "quality": "Sharpest"}
 DELAYS = {"low": 40, "normal": 75, "smooth": 150}      # ms from capture to the TV showing it
+EXTEND_VIA = ("airplay", "moonlight")
+EXTRA_SCREENS = {          # Extend over Moonlight: size of the extra screen (the driver's modes)
+    "1080p": (1920, 1080),
+    "1440p": (2560, 1440),
+    "4K": (3840, 2160),
+}
+EXTRA_REFRESH = (60, 144)
 
 
 def _new_device_id() -> str:
@@ -36,6 +43,9 @@ class AppSettings:
     bitrate_mbps: int = 20
     quality: str = "speed"
     delay: str = "normal"
+    extend_via: str = "airplay"          # how Extend reaches the TV: airplay | moonlight
+    extra_resolution: str = "1080p"
+    extra_refresh: int = 60
     show_cursor: bool = True
     adaptive_bitrate: bool = True
     device_id: str = field(default_factory=_new_device_id)
@@ -63,6 +73,12 @@ def load() -> AppSettings:
         settings.quality = "speed"
     if settings.delay not in DELAYS:
         settings.delay = "normal"
+    if settings.extend_via not in EXTEND_VIA:
+        settings.extend_via = "airplay"
+    if settings.extra_resolution not in EXTRA_SCREENS:
+        settings.extra_resolution = "1080p"
+    if settings.extra_refresh not in EXTRA_REFRESH:
+        settings.extra_refresh = 60
     settings.bitrate_mbps = max(2, min(80, int(settings.bitrate_mbps)))
     if not SETTINGS_FILE.exists():
         save(settings)                   # persist the generated device id

@@ -2,24 +2,27 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes as wt
 import logging
 import logging.handlers
+import os
 import sys
 import winreg
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtGui import QAction, QCursor, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
+from airbridge import __version__, sunshine
 from airbridge import settings as settings_mod
 from airbridge.app import theme
 from airbridge.app.window import MainWindow
 from airbridge.paths import APP_DIR, PROJECT_ROOT, ensure_app_dir
 from airbridge.winperf import disable_power_throttling
 
-SERVER_NAME = "AirBridge-single-instance"
+SERVER_NAME = os.environ.get("AIRBRIDGE_INSTANCE", "AirBridge-single-instance")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "AirBridge"
 
@@ -100,10 +103,12 @@ class Tray:
         receiver = self.window.current_receiver()
         target = f" to {receiver.name}" if receiver else ""
         active = self.window.manager.active
+        moonlight = self.window.extend_uses_moonlight()
         self.mirror_action.setText(f"Mirror my screen{target}")
-        self.extend_action.setText(f"Extend my desktop{target}")
+        self.extend_action.setText("Extend my desktop with Moonlight" if moonlight
+                                   else f"Extend my desktop{target}")
         self.mirror_action.setEnabled(not active and receiver is not None)
-        self.extend_action.setEnabled(not active and receiver is not None)
+        self.extend_action.setEnabled(not active and (moonlight or receiver is not None))
         self.stop_action.setEnabled(active)
         self.autostart_action.setChecked(autostart_enabled())
 
@@ -123,8 +128,7 @@ class Tray:
     def _state_changed(self, state: str) -> None:
         self._state = state
         self.tray.setIcon(self._icons.get(state, self._icons["idle"]))
-        receiver = self.window.current_receiver()
-        name = receiver.name if receiver else "your TV"
+        name = self.window.target_name() or "your TV"
         self.tray.setToolTip({
             "streaming": f"AirBridge — live on {name}",
             "busy": "AirBridge — working…",
@@ -176,19 +180,80 @@ def _setup_logging() -> None:
     sys.excepthook = excepthook
 
 
-def _notify_running_instance() -> bool:
+def _code_stamp() -> str:
+    """Identifies the code on disk: changes whenever AirBridge is updated."""
+    if getattr(sys, "frozen", False):
+        files = [Path(sys.executable)]
+    else:
+        files = list(Path(__file__).resolve().parents[1].rglob("*.py"))
+    return f"{__version__}+{int(max(file.stat().st_mtime for file in files))}"
+
+
+STAMP = _code_stamp()                                  # i.e. of the code this process runs
+
+
+def _running_copy() -> Optional[Tuple[int, str]]:
+    """(process id, code stamp) of the AirBridge that is already running; it shows its window.
+
+    The stamp is "" for versions that did not answer yet (before 1.1.0).
+    """
     socket = QLocalSocket()
     socket.connectToServer(SERVER_NAME)
     if not socket.waitForConnected(300):
-        return False
+        return None
+    pid = wt.ULONG(0)
+    pipe = wt.HANDLE(int(socket.socketDescriptor()))
+    ctypes.WinDLL("kernel32").GetNamedPipeServerProcessId(pipe, ctypes.byref(pid))
     socket.write(b"show")
     socket.waitForBytesWritten(300)
+    stamp = bytes(socket.readAll()) if socket.bytesAvailable() or socket.waitForReadyRead(700) else b""
     socket.disconnectFromServer()
-    return True
+    return int(pid.value), stamp.decode("utf-8", "replace").strip()
+
+
+def _close_process(pid: int, timeout_ms: int = 5000) -> bool:
+    """End an outdated copy.  A session it had open ends with it (the driver unplugs the screen)."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = wt.HANDLE
+    kernel32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+    kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+    handle = kernel32.OpenProcess(0x1 | 0x100000, False, pid)         # TERMINATE | SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        kernel32.TerminateProcess(handle, 0)
+        return kernel32.WaitForSingleObject(handle, timeout_ms) == 0
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _ask_restart() -> bool:
+    answer = QMessageBox.question(
+        None, "AirBridge was updated",
+        "The AirBridge that is running is an older version.\n\nRestart it now to use the new one? "
+        "If it is showing something on the TV, that will stop.",
+        QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+    return answer == QMessageBox.Yes
+
+
+def _leave_it_to_the_running_copy(ask_restart: Callable[[], bool] = _ask_restart) -> bool:
+    """True if this process should exit because another AirBridge is running (and stays)."""
+    running = _running_copy()
+    if running is None:
+        return False
+    pid, stamp = running
+    if stamp == STAMP or not pid or not ask_restart():
+        return True
+    log.info("replacing an older copy (%s)", stamp or "before 1.1.0")
+    return not _close_process(pid)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv if argv is None else argv)
+    if sunshine.APPLY_FLAG in argv:                    # the administrator step of sunshine.point_at
+        rest = argv[argv.index(sunshine.APPLY_FLAG) + 1:]
+        return sunshine.apply_output(rest[0] if rest else "")
     _setup_logging()
     disable_power_throttling()
     if "--selftest" in argv or "--selftest-offline" in argv:
@@ -205,7 +270,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     app.setQuitOnLastWindowClosed(False)
     theme.configure(app)
 
-    if _notify_running_instance():
+    if _leave_it_to_the_running_copy():
         return 0
     QLocalServer.removeServer(SERVER_NAME)
     server = QLocalServer()
@@ -217,7 +282,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     def on_connection() -> None:
         connection = server.nextPendingConnection()
         if connection is not None:
-            connection.close()
+            connection.write(STAMP.encode())
+            connection.flush()
+            connection.disconnected.connect(connection.deleteLater)
+            connection.disconnectFromServer()          # once the stamp has been sent
         tray.show_window()
 
     server.newConnection.connect(on_connection)
