@@ -1,0 +1,4 @@
+# Extra tools for building releases and regenerating assets
+-r requirements.txt
+pyinstaller>=6.0
+pillow>=10

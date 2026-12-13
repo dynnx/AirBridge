@@ -1,0 +1,21 @@
+# user data (pairing, settings, logs) - never commit
+data/
+
+# local environments and toolchains
+.venv/
+_toolchain/
+third_party/
+
+# build output
+build/
+dist/
+native/build/
+*.spec
+
+# python
+__pycache__/
+*.py[cod]
+
+# misc
+*.log
+Thumbs.db

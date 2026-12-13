@@ -1,0 +1,372 @@
+"""Capture -> GPU encode -> AirPlay mirror: the complete sender behind start()/stop().
+
+Threads:
+    sender thread   asyncio loop: control channel, /feedback keep-alive, supervision
+    pump thread     blocking: read encoded frames from the capture helper, seal, send
+    timing thread   answers the receiver's clock requests (see timing.py)
+
+Latency design: nothing is queued in Python.  The pump forwards each frame the
+moment the encoder emits it; if the network cannot keep up, back-pressure travels
+through the (small) socket buffer and the helper's 4-frame queue straight to the
+capture source, which then simply grabs a newer desktop image - so delay stays
+bounded instead of growing - and the bitrate is lowered until the link is calm.
+"""
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Optional
+
+from airbridge.capture import (
+    REC_LOG,
+    REC_VCODEC,
+    REC_VIDEO,
+    CaptureProcess,
+    VideoConfig,
+    parse_video_config,
+    screen_pipeline,
+    test_pipeline,
+    vbv_kbit,
+)
+from airbridge.sender.mirror import MirrorStream, MirrorStreamError, strip_parameter_sets
+from airbridge.sender.pairing import load_credentials, load_password
+from airbridge.sender.session import MirrorControl, SenderIdentity, SessionError
+from airbridge.winperf import disable_power_throttling, raise_thread_priority
+
+
+# Session negotiation normally takes ~0.1 s.  These bound the unusual cases:
+CONNECT_TIMEOUT = 40.0    # reaching the receiver; one that is finishing a stalled session
+                          # accepts nothing new for up to ~30 s
+SLOW_CONNECT = 3.0        # after this long, tell the UI we are waiting on the receiver
+CLOCK_TIMEOUT = 4.0       # no clock request heard by now -> something drops them
+STREAM_TIMEOUT = 12.0     # the receiver heard our clock but still did not open the stream
+
+FIREWALL_MESSAGE = ("Windows Firewall is blocking AirBridge: the TV's clock requests "
+                    "cannot reach this PC")
+
+
+@dataclass
+class StreamSettings:
+    width: int = 1920
+    height: int = 1080
+    fps: int = 60
+    bitrate_kbps: int = 20000
+    hevc: bool = False
+    keyframe_interval_s: float = 4.0      # 0 = key frames only on demand
+    quality: str = "speed"                # encoder preset: speed | balanced | quality
+    show_cursor: bool = True
+    adaptive_bitrate: bool = True
+    min_bitrate_kbps: int = 3000
+
+
+@dataclass
+class Source:
+    kind: str = "screen"                  # "screen" or "test"
+    monitor_index: int = 0
+    monitor_handle: Optional[int] = None
+
+
+@dataclass
+class StreamStats:
+    fps: float = 0.0
+    bitrate_kbps: float = 0.0
+    latency_ms: float = 0.0               # capture -> handed to the network (this PC)
+    frames_total: int = 0
+    encoder_bitrate_kbps: int = 0
+    width: int = 0
+    height: int = 0
+    seconds: float = 0.0
+
+
+class MirrorSender:
+    """Mirror a monitor (or a test pattern) to an AirPlay receiver."""
+
+    def __init__(self, host: str, settings: Optional[StreamSettings] = None,
+                 source: Optional[Source] = None, *, identity: Optional[SenderIdentity] = None,
+                 on_state: Optional[Callable[[str, Optional[str]], None]] = None,
+                 on_stats: Optional[Callable[[StreamStats], None]] = None,
+                 log: Optional[Callable[[str], None]] = None) -> None:
+        self.host = host
+        self.settings = settings or StreamSettings()
+        self.source = source or Source()
+        self.identity = identity or SenderIdentity()
+        self._on_state = on_state
+        self._on_stats = on_stats
+        self._log = log or (lambda msg: None)
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self.state = "idle"
+        self.error: Optional[str] = None
+        self._capture: Optional[CaptureProcess] = None
+        self._video: Optional[VideoConfig] = None
+        self._pump_error: Optional[str] = None
+        self._helper_log = ""
+        self._lock = threading.Lock()
+        self._win_frames = 0
+        self._win_bytes = 0
+        self._win_latency_ns = 0
+        self._frames_total = 0
+        self._encoder_kbps = self.settings.bitrate_kbps
+        self._started_at = 0.0
+        self.events: list = []
+
+    # ------------------------------------------------------------------ public
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self.error = None
+        self._pump_error = None
+        self._thread = threading.Thread(target=self._run, name="airbridge-sender", daemon=True)
+        self._thread.start()
+
+    def stop(self, wait: float = 6.0) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(wait)
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def request_keyframe(self) -> None:
+        capture = self._capture
+        if capture is not None:
+            capture.request_keyframe()
+
+    # ------------------------------------------------------------------ internals
+    def _set_state(self, state: str, error: Optional[str] = None) -> None:
+        self.state = state
+        if error:
+            self.error = error
+        self._notify(state, error)
+
+    def _notify(self, state: str, error: Optional[str] = None) -> None:
+        """Report to the owner.  Besides the states, "waiting" = still connecting, receiver slow."""
+        if self._on_state:
+            try:
+                self._on_state(state, error)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _run(self) -> None:
+        disable_power_throttling()
+        try:
+            asyncio.run(self._main())
+            self._set_state("stopped")
+        except (SessionError, MirrorStreamError) as exc:
+            self._log(f"session ended: {exc}")
+            self._set_state("error", str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"unexpected failure: {type(exc).__name__}: {exc}")
+            self._set_state("error", f"{type(exc).__name__}: {exc}")
+
+    def _pipeline(self) -> str:
+        s = self.settings
+        gop = int(round(s.fps * s.keyframe_interval_s)) if s.keyframe_interval_s > 0 else -1
+        if self.source.kind == "test":
+            return test_pipeline(s.width, s.height, s.fps, s.bitrate_kbps, s.hevc,
+                                 gop if gop > 0 else s.fps * 4)
+        return screen_pipeline(self.source.monitor_index, s.width, s.height, s.fps,
+                               s.bitrate_kbps, s.hevc, gop, s.show_cursor,
+                               self.source.monitor_handle, s.quality)
+
+    def _handle_event(self, event: Dict[str, Any]) -> None:
+        if len(self.events) < 200:
+            self.events.append(event)
+        text = repr(event.get("body"))[:300]
+        self._log(f"event from receiver: {event.get('method')} {event.get('path')} {text}")
+        if "keyframe" in text.lower() or "idr" in text.lower():
+            self.request_keyframe()
+
+    async def _main(self) -> None:
+        credentials = load_credentials(self.host)
+        if not credentials:
+            raise SessionError("this Apple TV is not paired yet")
+        self._set_state("connecting")
+        control = MirrorControl(self.host, credentials, load_password(self.host),
+                                identity=self.identity, log=self._log,
+                                on_event=self._handle_event)
+        capture: Optional[CaptureProcess] = None
+        stream: Optional[MirrorStream] = None
+        try:
+            if not await self._open_session(control):
+                return                                      # stop() while still connecting
+            out_key, _ = control.stream_keys()
+            stream = MirrorStream(self.host, control.data_port, out_key,
+                                  local_addr=control.conn.local_ip)
+            capture = CaptureProcess(self._pipeline())
+            capture.start()
+            self._capture = capture
+            self._started_at = time.monotonic()
+            pump = threading.Thread(target=self._pump, args=(capture, stream, control.clock),
+                                    name="airbridge-pump", daemon=True)
+            pump.start()
+            self._set_state("streaming")
+            await self._supervise(control, pump)
+        finally:
+            self._capture = None
+            if capture is not None:
+                capture.stop()
+            if stream is not None:
+                stream.close()
+            await control.close()
+
+    async def _open_session(self, control: MirrorControl) -> bool:
+        """Negotiate the session, staying responsive to stop().  False if stop() was called."""
+        task = asyncio.ensure_future(control.open())
+        started = time.monotonic()
+        told_waiting = False
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=0.1)
+                if done:
+                    task.result()                           # re-raises what open() raised
+                    return True
+                if self._stop.is_set():
+                    return False
+                now = time.monotonic()
+                if control.stage == "stream":
+                    # This step is answered only once the receiver has read our clock.  If not
+                    # one of its requests arrived, something on this PC is dropping them.
+                    waited = now - control.stage_since
+                    timing = control.timing
+                    if waited > CLOCK_TIMEOUT and timing is not None and timing.requests == 0:
+                        raise SessionError(FIREWALL_MESSAGE)
+                    if waited > STREAM_TIMEOUT:
+                        raise SessionError("the Apple TV did not open the video stream")
+                elif now - started > CONNECT_TIMEOUT:
+                    raise SessionError("the Apple TV did not respond (is it on, and on this network?)")
+                elif not told_waiting and now - started > SLOW_CONNECT:
+                    told_waiting = True
+                    self._notify("waiting")
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task                              # lets open() close the connection
+                except BaseException:  # noqa: BLE001  (the cancellation itself)
+                    pass
+
+    async def _supervise(self, control: MirrorControl, pump: threading.Thread) -> None:
+        last_feedback = last_stats = time.monotonic()
+        failures = 0
+        while not self._stop.is_set():
+            await asyncio.sleep(0.1)
+            if self._stop.is_set():
+                break
+            if self._pump_error:
+                raise SessionError(self._pump_error)
+            if not pump.is_alive():
+                raise SessionError(self._pump_error or "the capture pipeline stopped")
+            now = time.monotonic()
+            if now - last_feedback >= 2.0:
+                last_feedback = now
+                try:
+                    code, _ = await control.feedback()
+                    failures = 0 if code == 200 else failures + 1
+                except SessionError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    failures += 1
+                if failures >= 3:
+                    raise SessionError("the Apple TV stopped responding")
+            if now - last_stats >= 1.0:
+                self._emit_stats(now - last_stats)
+                last_stats = now
+
+    def _emit_stats(self, elapsed: float) -> None:
+        with self._lock:
+            frames, size, latency = self._win_frames, self._win_bytes, self._win_latency_ns
+            self._win_frames = self._win_bytes = self._win_latency_ns = 0
+            total = self._frames_total
+        video = self._video
+        stats = StreamStats(
+            fps=frames / elapsed if elapsed > 0 else 0.0,
+            bitrate_kbps=size * 8 / 1000 / elapsed if elapsed > 0 else 0.0,
+            latency_ms=(latency / frames / 1e6) if frames else 0.0,
+            frames_total=total,
+            encoder_bitrate_kbps=self._encoder_kbps,
+            width=video.width if video else 0,
+            height=video.height if video else 0,
+            seconds=time.monotonic() - self._started_at,
+        )
+        if self._on_stats:
+            try:
+                self._on_stats(stats)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _pump(self, capture: CaptureProcess, stream: MirrorStream, clock) -> None:
+        raise_thread_priority()
+        s = self.settings
+        config: Optional[VideoConfig] = None
+        need_config = False
+        target = current = int(s.bitrate_kbps)
+        blocked = 0.0
+        window = calm_since = time.monotonic()
+        try:
+            while not self._stop.is_set():
+                rec = capture.read_record()
+                if rec is None:
+                    if not self._stop.is_set():
+                        detail = self._helper_log or "the encoder pipeline ended"
+                        if "nvd3d11h26" in detail or "nvcodec" in detail.lower():
+                            self._pump_error = ("no NVIDIA encoder (NVENC) was found on this PC; "
+                                                "AirBridge needs an NVIDIA graphics card for now")
+                        else:
+                            self._pump_error = f"screen capture stopped ({detail})"
+                    return
+                if rec.type == REC_VIDEO:
+                    if config is None:
+                        continue
+                    capture_ns = clock.from_qpc(rec.ts_ns)
+                    ts64 = clock.to_stream64(capture_ns)      # NOT to_ntp64: see timing.py
+                    if need_config:
+                        stream.send_config(config.codec_data, config.width, config.height,
+                                           config.hevc, ts64)
+                        need_config = False
+                    stream.send_frame(strip_parameter_sets(rec.payload, rec.hevc),
+                                      rec.keyframe, ts64)
+                    with self._lock:
+                        self._win_frames += 1
+                        self._win_bytes += len(rec.payload)
+                        self._win_latency_ns += max(0, clock.now_ns() - capture_ns)
+                        self._frames_total += 1
+
+                    if s.adaptive_bitrate:
+                        if stream.last_send_seconds > 0.004:
+                            blocked += stream.last_send_seconds
+                        now = time.monotonic()
+                        if now - window >= 1.0:
+                            if blocked > 0.15:
+                                current = max(int(s.min_bitrate_kbps), int(current * 0.75))
+                                capture.set_bitrate(current, vbv_kbit(current, s.fps))
+                                calm_since = now
+                                self._log(f"network is behind; bitrate -> {current} kbit/s")
+                            elif current < target and now - calm_since >= 4.0:
+                                current = min(target, int(current * 1.15) + 1)
+                                capture.set_bitrate(current, vbv_kbit(current, s.fps))
+                                calm_since = now
+                            self._encoder_kbps = current
+                            blocked = 0.0
+                            window = now
+                elif rec.type == REC_VCODEC:
+                    config = parse_video_config(rec)
+                    self._video = config
+                    need_config = True
+                elif rec.type == REC_LOG:
+                    text = rec.payload.decode("utf-8", "replace")
+                    self._helper_log = text
+                    if text.startswith(("ERROR", "WARNING")):
+                        self._log(f"capture: {text}")
+        except MirrorStreamError as exc:
+            if not self._stop.is_set():
+                self._log(f"video connection ended: {exc}")
+                self._pump_error = ("the Apple TV closed the connection "
+                                    "(mirroring was stopped on the TV, or the network dropped)")
+        except Exception as exc:  # noqa: BLE001
+            self._pump_error = f"{type(exc).__name__}: {exc}"

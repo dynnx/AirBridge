@@ -1,0 +1,202 @@
+# AirBridge
+
+**Mirror your Windows screen to an Apple TV — or use the TV as an extra wireless monitor — with
+the shortest delay the hardware allows.**
+
+AirBridge is a small tray app for Windows that speaks AirPlay 2 screen mirroring. It grabs the
+desktop on the GPU, encodes it with the graphics card's hardware encoder and sends it straight to
+the TV: about **1.2 ms** from "pixel on your screen" to "encrypted bytes on the network", at a
+steady **60 fps**.
+
+<p align="center">
+  <img src="docs/mirror-live.png" width="330" alt="AirBridge mirroring a desktop to an Apple TV">
+  &nbsp;&nbsp;
+  <img src="docs/extend-live.png" width="330" alt="AirBridge using the TV as an extra display">
+</p>
+
+- **Mirror** – the TV shows what your monitor shows.
+- **Extend** – the TV becomes a second screen you can drag windows onto.
+- **Fast** – GPU capture → GPU scale → hardware H.264, nothing queued anywhere, 1 ms pacing.
+- **Adaptive** – if the network falls behind, the bitrate drops within a second and recovers later.
+- **Out of the way** – lives in the system tray; pairing is remembered; optional start with Windows.
+- **Open** – MIT licensed, no Apple code, no FairPlay.
+
+## Install
+
+Open **PowerShell** and paste:
+
+```powershell
+irm https://raw.githubusercontent.com/dynnx/AirBridge/main/install.ps1 | iex
+```
+
+That downloads the latest release (≈60 MB), checks its SHA-256, unpacks it to
+`%LOCALAPPDATA%\Programs\AirBridge`, adds Desktop and Start-menu shortcuts and starts the app.
+Nothing else needs to be installed — Python and GStreamer are bundled.
+[The script](install.ps1) is about a hundred lines; read it first if you like.
+
+<details>
+<summary>The one question Windows asks (firewall), manual install, uninstall</summary>
+
+**Firewall.** While mirroring, the Apple TV sends small clock packets *back* to your PC, and
+Windows Firewall drops those for programs it does not know. The installer therefore adds one
+rule — inbound UDP, to `AirBridge.exe` only, from your local subnet only — which is the single
+step that needs administrator approval. If you decline, AirBridge notices on the first
+connection and offers an **Allow** button instead.
+
+**Manual install.** Download `AirBridge-…-win64.zip` from
+[Releases](https://github.com/dynnx/AirBridge/releases), unpack it anywhere and run
+`AirBridge.exe`. The app is not code-signed, so SmartScreen may show "Windows protected your PC"
+the first time: *More info → Run anyway*. Allow it through the firewall when Windows asks.
+
+**Uninstall.**
+
+```powershell
+irm https://raw.githubusercontent.com/dynnx/AirBridge/main/uninstall.ps1 | iex
+```
+
+</details>
+
+### Requirements
+
+| | |
+|---|---|
+| **PC** | Windows 10 or 11, 64-bit |
+| **Graphics** | An NVIDIA card with NVENC (GTX 900 series or newer). Other encoders are not wired up yet. |
+| **Receiver** | Apple TV 4K on the same network. Developed against tvOS 27; other AirPlay 2 receivers are listed but untested. |
+| **Extend mode** | A virtual display driver — AirBridge offers to install the free, signed [Parsec Virtual Display Driver](https://github.com/nomi-san/parsec-vdd) when you first choose Extend. |
+
+## Using it
+
+AirBridge sits in the system tray, near the clock. **Click the icon** to open the window;
+right-click it for quick actions. Closing the window keeps it running.
+
+1. **Pick your TV.** It is found automatically (*Add by IP…* if it is not listed).
+2. **Pair, once.** Type the 4-digit code the TV shows. If the TV has *Settings → AirPlay and
+   HomeKit → Require Password* switched on it shows no code — enter that password instead.
+   Pairing is remembered; the password is stored encrypted with Windows DPAPI.
+3. **Choose a mode and press Start.**
+   - *Mirror screen* shows your monitor on the TV.
+   - *Extend desktop* adds the TV as another screen. It starts out empty — drag a window across,
+     or move the mouse over the edge AirBridge tells you about. Arrange it under
+     *Windows Settings → System → Display*.
+4. **Picture** (optional): 720p / 1080p, 30 / 60 fps, encoder preset, bitrate. On Ethernet or
+   good Wi-Fi, *1080p · 60 fps · 20 Mbit/s · Fastest* is the sweet spot.
+
+<p align="center">
+  <img src="docs/mirror-ready.png" width="300" alt="Ready to mirror">
+  &nbsp;&nbsp;
+  <img src="docs/picture-settings.png" width="300" alt="Picture settings">
+</p>
+
+While live, the window shows frames per second, the real bitrate and the *encode delay* — the
+time from grabbing a frame to handing its encrypted bytes to the network.
+
+## Speed
+
+Measured at 1080p60 on a desktop PC with a current NVIDIA card:
+
+| Stage | Time |
+|---|---|
+| Desktop grab → GPU scale → NVENC H.264 → bytes in the app | ≈ 1.2 ms |
+| Encrypt + hand to the network | ≈ 0.1 ms |
+| Frame pacing | exactly 60 fps |
+| Start (press → picture) | ≈ 0.3 s |
+| Stop | ≈ 0.1 s |
+
+Frames never leave the GPU between the desktop and the encoder, nothing is queued in the app,
+and every frame carries its true capture time. What remains is the network hop and the TV's own
+decode and display time — so use Ethernet (or 5 GHz Wi-Fi) for both the PC and the Apple TV if
+you can. A few things that turned out to matter are written down in
+[docs/PROTOCOL.md](docs/PROTOCOL.md#latency-notes).
+
+## If something does not work
+
+| Symptom | What to do |
+|---|---|
+| TV not in the list | Same network? Press ⟳, or *Add by IP…* (Apple TV: *Settings → Network*). |
+| "Code or password was not accepted" | Re-check the code (leading zeros count). No code on the TV → it wants the AirPlay password. |
+| "This Apple TV requires its AirPlay password" | *Require Password* was switched on after pairing — enter it once. |
+| "Windows Firewall is stopping the TV…" | Press **Allow** (Windows asks for permission once). The TV may then need up to half a minute before it answers again; AirBridge waits for it. |
+| "Waiting for … to respond" | The TV is busy finishing an earlier session, or asleep. It normally answers within 30 s. |
+| Stops right after starting | Another device may be AirPlaying to the TV. |
+| Stutter on Wi-Fi | Lower the bitrate or pick 720p; prefer Ethernet. |
+| Extend shows only a wallpaper | That is the new, empty screen — drag a window onto it. |
+| "No NVIDIA encoder" | See *Requirements*. |
+
+Log file: `%LOCALAPPDATA%\AirBridge\airbridge.log` (settings and the pairing live next to it).
+`AirBridge.exe --selftest` writes `selftest.json` there: capture, packet sealing and a short real
+session.
+
+## What it is — and is not
+
+- **Sender only.** AirBridge sends this PC's screen *to* AirPlay receivers. Receiving AirPlay
+  *from* an iPhone, iPad or Mac needs Apple's FairPlay, which is deliberately not implemented.
+- **Video only** for now — sound keeps playing on the PC.
+- **H.264 up to 1080p60.**
+- It relies on ordinary HomeKit pairing with *your own* devices; it does not bypass any
+  protection and cannot connect to a TV you cannot pair with.
+
+## How it works
+
+```
+desktop ──DXGI duplication──► GPU scale/convert ──► NVENC ──► airbridge-capture.exe  (C, GStreamer)
+                                                                   │ framed records over a pipe
+                                                                   ▼
+Apple TV ◄── ChaCha20-Poly1305 frames over TCP ◄── airbridge (Python): pairing · session · timing
+```
+
+- **Pairing and control** – HomeKit pair-setup / pair-verify (through
+  [pyatv](https://github.com/postlund/pyatv)), an encrypted RTSP control channel, HTTP digest
+  when the TV has a password, an NTP-style timing responder, and the mirror `SETUP` / `RECORD`
+  sequence for stream type 110.
+- **Video** – each frame is a 128-byte clear header plus H.264 NAL units sealed with
+  ChaCha20-Poly1305 under a key derived from the pairing session.
+- **Extend** – a virtual monitor is plugged in while the session runs, captured like any other
+  screen and unplugged afterwards.
+
+The details — the exact packet layout, the two timestamp encodings, what the TV does when
+something is off — are in **[docs/PROTOCOL.md](docs/PROTOCOL.md)**. They took a while to find
+and may save you the trouble.
+
+## Building from source
+
+```powershell
+git clone https://github.com/dynnx/AirBridge
+cd AirBridge
+py -3.12 -m venv .venv
+.venv\Scripts\pip install -r requirements-dev.txt
+scripts\setup_toolchain.ps1          # private MSYS2 + GStreamer + gcc under _toolchain\ (≈4 GB)
+native\build.ps1                     # builds native\build\airbridge-capture.exe
+.venv\Scripts\python -m airbridge    # run the app
+```
+
+```
+airbridge/            Python package
+  app/                PySide6 tray UI
+  sender/             pairing, session, mirror stream, timing, streamer
+  capture.py          GStreamer pipelines + the helper process
+  manager.py          mirror / extend sessions
+  vdisplay.py         virtual display driver control
+  firewall.py         the Windows Firewall rule
+native/capture/       airbridge-capture.c – capture + hardware encode helper
+scripts/              stream.py, pair.py, capture_test.py, probe_cipher.py, build_release.py …
+tests/                wire-format tests (no TV, GPU or network needed)
+```
+
+```powershell
+.venv\Scripts\python -m unittest discover -s tests -v          # tests
+.venv\Scripts\python scripts\capture_test.py --secs 5          # capture + encode only
+.venv\Scripts\python scripts\stream.py 192.168.1.50 --secs 20  # mirror without the UI
+.venv\Scripts\python scripts\build_release.py                  # dist\AirBridge-<version>-win64.zip
+```
+
+Contributions are welcome — other hardware encoders (AMD, Intel), audio and HEVC are the
+obvious next steps.
+
+## License
+
+[MIT](LICENSE). Bundled third-party components keep their own licenses, see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+AirPlay, Apple TV and HomeKit are trademarks of Apple Inc. AirBridge is an independent project,
+not affiliated with or endorsed by Apple.
