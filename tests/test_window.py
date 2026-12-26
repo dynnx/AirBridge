@@ -14,12 +14,12 @@ os.environ.setdefault("AIRBRIDGE_HOME", tempfile.mkdtemp(prefix="airbridge-test-
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
-from PySide6.QtGui import QDropEvent  # noqa: E402
+from PySide6.QtGui import QDropEvent, QFontMetricsF  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from airbridge import model  # noqa: E402
-from airbridge.app import desk, devices, theme, window  # noqa: E402
+from airbridge.app import desk, devices, theme, widgets, window  # noqa: E402
 from airbridge.app.devices import picture_values  # noqa: E402
 from airbridge.displays import Monitor  # noqa: E402
 from airbridge.model import Device, DeviceView, Stats, WindowInfo  # noqa: E402
@@ -65,6 +65,59 @@ class Geometry(unittest.TestCase):
                 if desk._touching(spot, [PC])[1] == side:
                     break
             self.assertEqual(desk._touching(spot, [PC])[1], side)
+
+
+class Choices(unittest.TestCase):
+    """The row of segments; Windows' Japanese letters are wider than those of the Mac."""
+
+    def shown(self, control):
+        """What is really written, by painting it."""
+        seen = []
+        real = widgets.elided
+
+        def elided(text, font, width):
+            seen.append(real(text, font, width))
+            return seen[-1]
+        with mock.patch.object(widgets, "elided", elided):
+            control.grab()
+        return seen
+
+    def make(self, labels, width, points=theme.BODY):
+        control = widgets.Segmented([(label, i) for i, label in enumerate(labels)])
+        control._font = control._font_selected = theme.font(points)
+        control.resize(width, 32)
+        self.addCleanup(control.deleteLater)
+        return control
+
+    def test_a_long_text_gets_the_room_the_others_do_not_need(self):
+        labels = ["720p", "1080p", "1440p", "4K", "\u5143\u306e\u30b5\u30a4\u30ba"]
+        for points in (theme.BODY, theme.BODY * 1.25, theme.BODY * 1.4):
+            with self.subTest(points):
+                control = self.make(labels, 372, points)
+                self.assertGreaterEqual(372, control.minimumSizeHint().width())
+                for control._index in range(5):
+                    self.assertEqual(self.shown(control), labels)
+                metrics = QFontMetricsF(control._font)
+                for label, width in zip(labels, control._widths()):
+                    self.assertGreaterEqual(width, metrics.horizontalAdvance(label) + 6)
+                self.assertAlmostEqual(sum(control._widths()), 368)
+
+    def test_short_texts_stay_equally_wide(self):
+        control = self.make(["30 fps", "60 fps", "120 fps"], 372)
+        self.assertEqual([round(width, 3) for width in control._widths()], [122.667] * 3)
+
+    def test_without_enough_room_nothing_leaves_the_control(self):
+        control = self.make(["A rather long text"] * 4, 200)
+        self.assertAlmostEqual(sum(control._widths()), 196)
+        self.assertTrue(all(text.endswith("\u2026") for text in self.shown(control)))
+
+    def test_a_click_meets_the_segment_that_is_seen(self):
+        control = self.make(["a", "b", "The long one of the three, by far"], 300)
+        left = 2
+        for index, width in enumerate(control._widths()):
+            self.assertEqual((control._index_at(left + 1), control._index_at(left + width - 1)), (index, index))
+            left += width
+        self.assertEqual((control._index_at(-5), control._index_at(999)), (0, 2))
 
 
 class WindowTest(unittest.TestCase):

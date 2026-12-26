@@ -31,6 +31,7 @@
   same chip with them; a newer driver removes the cause. A helper that crashes is started again by itself, an encoder that
   crashes is remembered and left alone, and the self-test says so
 - Sound for an Apple TV that is switched off and on again quickly gets another try
+- In a row of choices a long text gets the room that shorter ones do not need, instead of being cut off
 - Quitting while AirBridge still looks for encoders or updates no longer ends in a crash
 
 ## 2.2.0

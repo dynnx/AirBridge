@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import html
 import math
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer,
                             QVariantAnimation, Signal)
@@ -278,9 +278,13 @@ class IconButton(_Pressable):
 
 # --------------------------------------------------------------------------- Segmented
 class Segmented(QWidget):
-    """options: [(text, value), ...]; `changed` only fires for a choice of the person."""
+    """options: [(text, value), ...]; `changed` only fires for a choice of the person.
+
+    All segments are equally wide, unless a text needs more: then it gets that and the others share the rest.
+    """
 
     changed = Signal(object)
+    MARGIN = 8                               # left and right of a text together, at least
 
     def __init__(self, options: Sequence[Tuple[str, object]], name: str = "", parent=None,
                  height: int = CONTROL_HEIGHT) -> None:
@@ -309,7 +313,7 @@ class Segmented(QWidget):
         return QSize(int((widest + 28) * len(self._options)) + 4, self.height())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(60 * len(self._options), self.height())
+        return QSize(max(60 * len(self._options), int(sum(self._needs())) + 4), self.height())
 
     def set_options(self, options: Sequence[Tuple[str, object]]) -> None:
         if list(options) != self._options:
@@ -355,11 +359,32 @@ class Segmented(QWidget):
             self._select(index, True)
             self.changed.emit(self.value())
 
-    def _segment_width(self) -> float:
-        return (self.width() - 4) / max(1, len(self._options))
+    def _needs(self) -> List[float]:
+        """The room for each text, in the font it is really shown in (often a wider one than the app's own)."""
+        metrics = [QFontMetricsF(font, self) for font in (self._font, self._font_selected)]
+        return [math.ceil(max(m.horizontalAdvance(label) for m in metrics)) + self.MARGIN for label, _ in self._options]
+
+    def _widths(self) -> List[float]:
+        needs, room = self._needs(), self.width() - 4.0
+        if sum(needs) >= room:               # nothing to share out: all lose the same part
+            return [need * room / sum(needs) for need in needs]
+        share, wide = room / max(1, len(needs)), set()
+        while True:
+            more = {i for i, need in enumerate(needs) if need > share} - wide
+            if not more:
+                return [need if i in wide else share for i, need in enumerate(needs)]
+            wide |= more
+            share = (room - sum(needs[i] for i in wide)) / (len(needs) - len(wide))
+
+    def _segments(self) -> List[QRectF]:
+        left, found = 2.0, []
+        for width in self._widths():
+            found.append(QRectF(left, 0, width, self.height()))
+            left += width
+        return found
 
     def _index_at(self, x: float) -> int:
-        return max(0, min(len(self._options) - 1, int((x - 2) // self._segment_width())))
+        return next((i for i, segment in enumerate(self._segments()) if x < segment.right()), len(self._options) - 1)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
@@ -373,8 +398,7 @@ class Segmented(QWidget):
             self.update()
 
     def _is_cut(self, index: int) -> bool:
-        metrics = QFontMetricsF(self._font_selected)
-        return metrics.horizontalAdvance(self._options[index][0]) > self._segment_width() - 6
+        return elided(self._options[index][0], self._font_selected, self._widths()[index] - 6) != self._options[index][0]
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover = -1
@@ -403,22 +427,26 @@ class Segmented(QWidget):
         p.setBrush(QColor(theme.TRACK))
         p.drawRoundedRect(rect, RADIUS, RADIUS)
 
-        width = self._segment_width()
+        segments = self._segments()
         if self._index >= 0:
-            thumb = QRectF(2 + self._pos * width, 2, width, self.height() - 4)
+            before = segments[max(0, min(len(segments) - 1, int(self._pos)))]
+            after = segments[min(len(segments) - 1, int(self._pos) + 1)]
+            part = self._pos - int(self._pos)            # on its way from one to the next
+            thumb = QRectF(before.left() + part * (after.left() - before.left()), 2,
+                           before.width() + part * (after.width() - before.width()), self.height() - 4)
             p.setBrush(QColor(0, 0, 0, 30))                       # the thumb lies on the track
             p.drawRoundedRect(thumb.adjusted(0, 0.5, 0, 1), RADIUS - 1, RADIUS - 1)
             p.setBrush(QColor(theme.SURFACE_ACTIVE if enabled else theme.SURFACE_HOVER))
             p.drawRoundedRect(thumb, RADIUS - 1, RADIUS - 1)
         for index, (label, _) in enumerate(self._options):
-            segment = QRectF(2 + index * width, 0, width, self.height())
+            segment = segments[index]
             selected = index == self._index
             font = self._font_selected if selected else self._font
             colour = (theme.TEXT_3 if not enabled else
                       theme.TEXT if selected or index == self._hover else theme.TEXT_2)
             p.setFont(font)
             p.setPen(QColor(colour))
-            p.drawText(segment, int(Qt.AlignCenter), elided(label, font, width - 6))
+            p.drawText(segment, int(Qt.AlignCenter), elided(label, font, segment.width() - 6))
         if keyboard_focus(self):
             draw_focus(p, rect, RADIUS - 1)
 
