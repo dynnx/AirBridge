@@ -150,6 +150,10 @@ class WindowTest(unittest.TestCase):
         self.window.show_device("tv:192.168.1.50")
         self.assertTrue(self.panel.touch.isHidden())
         self.assertTrue(self.panel.sound.isHidden())
+        self.assertFalse(self.panel.tv_sound.isHidden())
+        self.assertFalse(self.panel.tv_sound.isChecked())
+        self.panel.tv_sound.click()
+        self.assertEqual(self.updates(), [{"sound": True}])
         self.assertFalse(self.panel.delay_row.isHidden())
         self.assertEqual([value for _, value in self.panel.size._options], [720, 1080])
 

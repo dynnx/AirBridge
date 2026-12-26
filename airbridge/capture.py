@@ -228,12 +228,12 @@ def screen_pipeline(monitor_index: int = 0, width: int = 1920, height: int = 108
     )
 
 
-def audio_pipeline() -> str:
-    """What the PC plays (default output), as 10 ms pieces of 48 kHz stereo 16-bit sound."""
+def audio_pipeline(rate: int = 48000) -> str:
+    """What the PC plays (default output), as 10 ms pieces of stereo 16-bit sound."""
     return (
         "wasapi2src name=audio loopback=true low-latency=true continue-on-error=true ! "
         "audioconvert dithering=none ! audioresample ! "
-        "audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved ! "
+        f"audio/x-raw,format=S16LE,rate={int(rate)},channels=2,layout=interleaved ! "
         "audiobuffersplit output-buffer-duration=1/100 ! appsink name=asink"
     )
 

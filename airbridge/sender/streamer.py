@@ -4,6 +4,7 @@ Threads:
     sender thread   asyncio loop: control channel, /feedback keep-alive, supervision
     pump thread     blocking: read encoded frames from the capture helper, seal, send
     timing thread   answers the receiver's clock requests (see timing.py)
+    sound thread    only when asked for: what this PC plays, for the TV (experimental, see audio.py)
 
 Latency design: nothing is queued in Python.  The pump forwards each frame the
 moment the encoder emits it; if the network cannot keep up, back-pressure travels
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Protocol
 
 from airbridge.capture import (
+    REC_AUDIO,
     REC_LOG,
     REC_VCODEC,
     REC_VIDEO,
@@ -32,11 +34,12 @@ from airbridge.capture import (
     test_pipeline,
     vbv_kbit,
 )
+from airbridge.sender.audio import SoundStream
 from airbridge.sender.mirror import MirrorStream, MirrorStreamError, strip_parameter_sets
 from airbridge.sender.pairing import load_credentials, load_password
-from airbridge.sender.session import (MirrorControl, ReceiverClockUnavailable, SenderIdentity,
-                                      SessionError)
-from airbridge.sender.timing import DEFAULT_LEAD_MS, Timeline
+from airbridge.sender.session import (MirrorControl, PasswordRequired, ReceiverClockUnavailable,
+                                      SenderIdentity, SessionError)
+from airbridge.sender.timing import DEFAULT_LEAD_MS, SenderClock, Timeline
 from airbridge.winperf import disable_power_throttling, raise_thread_priority
 
 
@@ -45,6 +48,7 @@ CONNECT_TIMEOUT = 40.0    # reaching the receiver; one that is finishing a stall
                           # accepts nothing new for up to ~30 s
 SLOW_CONNECT = 3.0        # after this long, tell the UI we are waiting on the receiver
 CLOCK_TIMEOUT = 4.0       # (receivers using our clock) no request heard -> something drops them
+SOUND_TRIAL = 10.0        # a session with sound that ends sooner is tried again without
 STREAM_TIMEOUT = 12.0     # the receiver heard our clock but still did not open the stream
 
 FIREWALL_MESSAGE = ("Windows Firewall is blocking AirBridge: the TV's clock requests "
@@ -54,6 +58,13 @@ FIREWALL_MESSAGE = ("Windows Firewall is blocking AirBridge: the TV's clock requ
 NO_ENCODER_MESSAGE = "no graphics card that can encode video was found on this PC"
 CLOSED_MESSAGE = "the Apple TV closed the connection"          # by a person there, usually: do not insist
 SILENT_MESSAGE = "the Apple TV stopped responding"
+
+
+def _quietly(call: Callable[[], None]) -> None:
+    try:
+        call()
+    except Exception:  # noqa: BLE001  - it is on its way out anyway
+        pass
 
 
 class CaptureLike(Protocol):
@@ -79,6 +90,7 @@ class StreamSettings:
     min_bitrate_kbps: int = 3000
     lead_ms: float = DEFAULT_LEAD_MS      # delay on the TV: frames are due this long after capture
     own_clock: bool = False               # diagnostics: never use the receiver's clock
+    sound: bool = False                   # experimental: the PC's sound as well
 
 
 @dataclass
@@ -98,6 +110,7 @@ class StreamStats:
     width: int = 0
     height: int = 0
     seconds: float = 0.0
+    sound: str = ""                       # "on", "refused" by the receiver, "" = not asked for
 
 
 class MirrorSender:
@@ -106,6 +119,7 @@ class MirrorSender:
     def __init__(self, host: str, settings: Optional[StreamSettings] = None,
                  source: Optional[Source] = None, *,
                  open_capture: Optional[Callable[[], CaptureLike]] = None,
+                 open_audio: Optional[Callable[[], Any]] = None,
                  identity: Optional[SenderIdentity] = None,
                  on_state: Optional[Callable[[str, Optional[str]], None]] = None,
                  on_stats: Optional[Callable[[StreamStats], None]] = None,
@@ -115,6 +129,9 @@ class MirrorSender:
         self.source = source or Source()
         self.identity = identity or SenderIdentity()
         self._open_capture = open_capture or (lambda: CaptureProcess(self._pipeline()))
+        self._open_audio = open_audio
+        self._audio: Optional[Any] = None
+        self._sound = ""
         self._on_state = on_state
         self._on_stats = on_stats
         self._log = log or (lambda msg: None)
@@ -214,18 +231,30 @@ class MirrorSender:
         if not credentials:
             raise SessionError("this Apple TV is not paired yet")
         self._set_state("connecting")
+        if self.settings.sound and self._open_audio is not None:
+            if await self._session(credentials, True):
+                return
+            self._sound = "refused"
+            self._log("trying again without sound")
+        await self._session(credentials, False)
+
+    async def _session(self, credentials: str, sound: bool) -> bool:
+        """One session until stop().  False: it did not work with sound, and may do so without."""
         capture: Optional[CaptureLike] = None
         stream: Optional[MirrorStream] = None
-        control = self._new_control(credentials, self.settings.own_clock)
+        listener: Optional[threading.Thread] = None
+        control = self._new_control(credentials, self.settings.own_clock, sound)
+        self._pump_error = None
+        streaming_since = 0.0
         try:
             try:
                 opened = await self._open_session(control)
             except ReceiverClockUnavailable as exc:
                 self._log(f"{exc}; using this PC's clock instead")
-                control = self._new_control(credentials, own_clock=True)
+                control = self._new_control(credentials, True, sound)
                 opened = await self._open_session(control)
             if not opened:
-                return                                      # stop() while still connecting
+                return True                                 # stop() while still connecting
             out_key, _ = control.stream_keys()
             stream = MirrorStream(self.host, control.data_port, out_key,
                                   local_addr=control.conn.local_ip)
@@ -243,20 +272,41 @@ class MirrorSender:
                                     args=(capture, stream, control.clock, control.timeline),
                                     name="airbridge-pump", daemon=True)
             pump.start()
+            if control.sound is not None:
+                listener = threading.Thread(target=self._listen, args=(control.sound, control.clock),
+                                            name="airbridge-sound", daemon=True)
+                listener.start()
+            if sound:
+                self._sound = "on" if control.sound is not None else "refused"
+            streaming_since = time.monotonic()
             self._set_state("streaming")
             await self._supervise(control, pump)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            # Sound may be the reason, whatever the message says; the picture must not suffer from it.
+            early = not streaming_since or time.monotonic() - streaming_since < SOUND_TRIAL
+            if not control.sound_asked or not early or self._stop.is_set() \
+                    or isinstance(exc, PasswordRequired):
+                raise
+            self._log(f"a session with sound did not work: {type(exc).__name__}: {exc}")
+            return False
         finally:
             self._capture = None
+            if control.sound is not None:
+                control.sound.close()                       # also the sign for the listener to end
+            audio = self._audio
+            if audio is not None:
+                await asyncio.to_thread(_quietly, audio.stop)
             if capture is not None:
                 capture.stop()
             if stream is not None:
                 stream.close()
             await control.close()
 
-    def _new_control(self, credentials: str, own_clock: bool) -> MirrorControl:
+    def _new_control(self, credentials: str, own_clock: bool, sound: bool = False) -> MirrorControl:
         return MirrorControl(self.host, credentials, load_password(self.host),
                              identity=self.identity, lead_ms=self.settings.lead_ms,
-                             own_clock=own_clock, log=self._log, on_event=self._handle_event)
+                             own_clock=own_clock, sound=sound, log=self._log, on_event=self._handle_event)
 
     async def _open_session(self, control: MirrorControl) -> bool:
         """Negotiate the session, staying responsive to stop().  False if stop() was called."""
@@ -337,12 +387,38 @@ class MirrorSender:
             width=video.width if video else 0,
             height=video.height if video else 0,
             seconds=time.monotonic() - self._started_at,
+            sound=self._sound,
         )
         if self._on_stats:
             try:
                 self._on_stats(stats)
             except Exception:  # noqa: BLE001
                 pass
+
+    def _listen(self, sound: SoundStream, clock: SenderClock) -> None:
+        """What this PC plays, for the TV.  A fault here never touches the picture."""
+        complained = False
+        while not self._stop.is_set() and not sound.closed:
+            try:
+                audio = self._open_audio()
+                self._audio = audio
+                try:
+                    audio.start()
+                    while not self._stop.is_set() and not sound.closed:
+                        record = audio.read_record()
+                        if record is None:
+                            break
+                        if record.type == REC_AUDIO:
+                            sound.send(clock.from_qpc(record.ts_ns), record.payload)
+                finally:
+                    self._audio = None
+                    audio.stop()
+            except Exception as exc:  # noqa: BLE001
+                if not complained:
+                    complained = True
+                    self._log(f"no sound: {type(exc).__name__}: {exc}")
+            if not sound.closed:                         # it ended by itself, e.g. another output was chosen
+                self._stop.wait(1.0)
 
     def _pump(self, capture: CaptureLike, stream: MirrorStream, clock,
               timeline: Timeline) -> None:

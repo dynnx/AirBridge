@@ -45,6 +45,7 @@ class StreamSpec:
 
 
 AUDIO = "audio"                              # the key of the helper that records this PC's sound
+AUDIO_TV = "audio for a TV"                  # the same at the 44.1 kHz an Apple TV takes
 
 
 def choose_encoder(hevc: bool, encoder_id: str = "", monitor_handle: int = 0) -> Optional[Any]:
@@ -275,6 +276,9 @@ class CapturePool:
         """This PC's sound: one more helper process, only while somebody listens."""
         return Subscription(self, AUDIO, 0)
 
+    def open_tv_audio(self) -> Subscription:
+        return Subscription(self, AUDIO_TV, 0)
+
     def encoder_name(self, spec: Optional[StreamSpec]) -> str:
         """"NVIDIA", "AMD" ... for a picture that is or was sent, "" when not known."""
         return self._encoders.get(spec, "") if spec is not None else ""
@@ -299,8 +303,9 @@ class CapturePool:
     # ------------------------------------------------------------------ helpers
     @staticmethod
     def _launch_helper(key: Union[StreamSpec, str], bitrate_kbps: int) -> Any:
-        if key == AUDIO:
-            process, name = capture_mod.CaptureProcess(capture_mod.audio_pipeline()), ""
+        if key in (AUDIO, AUDIO_TV):
+            rate = 44100 if key == AUDIO_TV else 48000
+            process, name = capture_mod.CaptureProcess(capture_mod.audio_pipeline(rate)), ""
         else:
             assert isinstance(key, StreamSpec)
             encoder = choose_encoder(key.hevc, key.encoder, key.monitor_handle)

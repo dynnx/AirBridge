@@ -13,7 +13,7 @@ No dates: this is a spare-time project. Votes and test reports on
 
 ## Next
 
-- Sound on Apple TV, if its timing can be worked out
+- Sound on Apple TV: written and tested against a stand-in, off unless you switch it on. It needs a real TV to be proven
 - Signed Windows files
 - More translations
 

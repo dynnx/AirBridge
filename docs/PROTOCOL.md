@@ -135,7 +135,47 @@ packet, which makes a convenient test oracle (`scripts/probe_cipher.py`).
 used by the control and event channels. If you wrap it, the TV keeps the connection open and
 swallows the bytes as one enormous bogus body: everything looks fine and the screen stays black.
 
-## 5. Latency notes
+## 5. Sound (experimental)
+
+**Not verified.** Everything above was checked against a real Apple TV. This section was put together from public
+descriptions of the protocol and other people's reports, and has only met the stand-in receiver in
+`tests/test_tv_sound.py`. It is off unless *Sound on the TV (experimental)* is switched on.
+
+**Asking.** One more `SETUP`, between the session's and the picture's, with a stream of type 96: `ct` 2 (ALAC),
+`audioFormat` 0x40000, `sr` 44100, `spf` 352, `usingScreen` true, `shk` = 32 random bytes (the key), `latencyMin` 0 and
+`latencyMax` = the picture's lead in samples. Our UDP port for control packets goes in `controlPort`; with feature bit 59 it
+goes in `streamConnections`, together with `isMedia` false. The answer has the receiver's `dataPort` and `controlPort`.
+`/info` lists the formats in `supportedFormats.screenStream`; without 0x40000 in there AirBridge does not ask.
+
+**Sound packets** (UDP, to `dataPort`): `80 60`, sequence number u16, RTP time u32, 4 zero bytes; then the ALAC block of 352
+samples sealed with ChaCha20-Poly1305 (key `shk`, nonce 4 zero bytes + 64-bit little-endian counter, AAD = bytes 4 to 11),
+its 16-byte tag, and the 8 counter bytes. The block is ALAC's uncompressed form: 55 header bits, the samples big endian, 3 bits end.
+
+**Timing.** Once a second, and first of all, a sync packet to `controlPort`: this RTP time is to be heard at this time.
+
+| Bytes | Receiver's clock (28 bytes) | Sender's clock (20 bytes) |
+|---|---|---|
+| 0-3 | `90 D7 00 04`, later `80 D7 00 04` | `90 D4 00 07`, later `80 D4 00 07` |
+| 4-7 | RTP time that is due now | the same |
+| 8-15 | now, in nanoseconds | now, as in the timing packets |
+| 16-19 | RTP time again | RTP time again |
+| 20-27 | `ClockID` | |
+
+"Due now" is what was recorded one lead ago. The picture of the same moment is due then as well, on the same clock, so the two
+belong together by construction. The sound card's clock drifts against the PC's; the recording times say by how much, and the
+sync packets follow slowly.
+
+**Lost packets.** The receiver asks on our control port: `80 D5`, number u16, first missing u16, count u16. The answer is
+`80 D6`, that number, and the original packet; for one that is gone, `80 D6`, number, missing number, `00 00`.
+
+**The picture comes first.** If the receiver says no, the session goes on without sound. If it hangs up, or the session ends within
+ten seconds, AirBridge connects once more without asking for sound.
+
+**If a real TV stays silent**, look at these first: whether it wants `SET_PARAMETER` with `volume: 0.0` after `RECORD` (AirBridge
+leaves the volume alone, because full volume on a connected HomePod is no way to find out), whether it takes the
+uncompressed form of ALAC in a mirroring session, and the last field of the 20-byte sync packet, which sources disagree about.
+
+## 6. Latency notes
 
 - **Stay on the GPU.** `d3d11screencapturesrc → d3d11convert → nvd3d11h264enc`
   (`preset=p1 tune=ultra-low-latency zerolatency=true`, no B-frames, CBR with a VBV of about

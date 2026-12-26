@@ -110,7 +110,7 @@ Next time, opening the iPad app is enough. AirBridge keeps running in the tray, 
 | **Delay** | lowest | low, depends on the Wi-Fi | fixed 40, 75 or 150 ms | highest |
 | **Set up once** | tap *Trust* and *Pair* | type six digits | type the TV's code | turn it on, then scan a code each time |
 | **Touch, Pencil, keyboard** | yes | yes | no | no |
-| **Sound** | yes | yes | no | no |
+| **Sound** | yes | yes | experimental | no |
 | **Encrypted** | stays in the cable | yes | yes | only on its https page |
 
 If the cable is plugged in, it is used; unplug it and the picture moves to Wi-Fi.
@@ -125,7 +125,7 @@ The Safari page is off until you allow it in *Settings*. [More about it](docs/SA
 - **Clipboard and files** can go both ways once you switch them on for that iPad on the PC, and in the app for what the PC
   sends. Copy on the PC and paste on the iPad; use *Share* in the bar for the other way. Files can be dropped on either side and
   land in *Downloads\AirBridge* or in the *Files* app. What password managers mark as private is left out.
-- **Sound** plays the PC's sound on the iPad as well.
+- **Sound** plays the PC's sound on the iPad as well. For an Apple TV there is an experimental switch, not yet proven on a real one.
 - Windows does not let programs like AirBridge control windows that run **as administrator**, or its permission prompts.
 
 ## If something does not work
@@ -178,7 +178,7 @@ On Wi-Fi the PC sometimes lowers the quality for a moment because the network ca
 **By design, for now:**
 
 - Up to eight devices and four different pictures at once. In practice, the Wi-Fi decides.
-- An Apple TV gets at most 1080p at 60 frames a second, and no sound.
+- An Apple TV gets at most 1080p at 60 frames a second. Sound is an experiment that is off at first.
 - It works in your own network or over a cable, not over the internet.
 - It sends the PC's screen. It cannot show an iPhone's or iPad's screen on the PC.
 - No HDR.

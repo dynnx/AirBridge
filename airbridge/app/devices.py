@@ -66,7 +66,8 @@ def headline(view: DeviceView) -> str:
     if view.state == model.LIVE:
         fps = round(view.stats.fps)
         parts = [tr("Live, {fps} fps", fps=fps) if fps else tr("Live"), over(view.route)]
-        return " ".join(part for part in parts if part)
+        text = " ".join(part for part in parts if part)
+        return f"{text}. {view.detail}" if view.detail else text
     if view.state == model.PAUSED:
         return tr("Paused. The device shows a neutral picture.")
     if view.state == model.CONNECTING:
@@ -458,6 +459,10 @@ class DevicePanel(QWidget):
         self.touch.setToolTip(plain_tip(tr("Lets this iPad control the PC with fingers, Pencil and keyboard.")))
         self.sound = LineSwitch(tr("Sound here"))
         self.sound.setToolTip(plain_tip(tr("Plays the sound of the PC on this iPad.")))
+        self.tv_sound = LineSwitch(tr("Sound on the TV (experimental)"))
+        self.tv_sound.setToolTip(plain_tip(tr(
+            "Plays the sound of the PC on the TV as well. New, and not yet proven on a real Apple TV. If the TV "
+            "does not accept it, the picture goes on without. Changing this connects again.")))
         self.auto = LineSwitch(tr("Connect automatically"))
         self.auto.setToolTip(plain_tip(tr("Connects as soon as the app is open.")))
         self.share_out = LineSwitch(tr("Clipboard and files to this iPad"))
@@ -468,8 +473,8 @@ class DevicePanel(QWidget):
         self.share_in.setToolTip(plain_tip(tr(
             "The AirBridge app can send its clipboard and files to this PC. Files are saved in Downloads and "
             "never opened.")))
-        for switch, name in ((self.touch, "touch"), (self.sound, "sound"), (self.auto, "auto"),
-                             (self.share_out, "share_out"), (self.share_in, "share_in")):
+        for switch, name in ((self.touch, "touch"), (self.sound, "sound"), (self.tv_sound, "sound"),
+                             (self.auto, "auto"), (self.share_out, "share_out"), (self.share_in, "share_in")):
             switch.clicked.connect(lambda on, name=name: self._update(**{name: on}))
             rows.addWidget(switch)
 
@@ -637,6 +642,8 @@ class DevicePanel(QWidget):
         ipad = device.kind == model.IPAD
         self.touch.setVisible(ipad)
         self.sound.setVisible(ipad)
+        self.tv_sound.setVisible(device.kind == model.TV)
+        self.tv_sound.set_on(device.sound)
         self.auto.setVisible(device.kind != model.BROWSER)
         self.touch.set_on(device.touch)
         self.sound.set_on(device.sound)

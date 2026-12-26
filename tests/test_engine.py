@@ -177,6 +177,7 @@ class PipelineTests(Base):
         self.assertIn("format=S16LE,rate=48000,channels=2", text)
         self.assertIn("output-buffer-duration=1/100", text)
         self.assertTrue(text.endswith("appsink name=asink"))
+        self.assertIn("rate=44100,", capture.audio_pipeline(44100))             # for an Apple TV
 
 
 class ProcessTests(unittest.TestCase):

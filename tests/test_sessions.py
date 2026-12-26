@@ -149,6 +149,10 @@ class FakeAppSender(FakeSender):
 
 
 class FakeTvSender(FakeSender):
+    def __init__(self, open_capture, settings, open_audio=None, **callbacks):
+        super().__init__(open_capture, settings, **callbacks)
+        self.open_audio = open_audio
+
     def set_bitrate(self, kbps):
         self.bitrates.append(kbps)
 
@@ -1079,6 +1083,27 @@ class ManagerTest(unittest.TestCase):
         self.manager.connect(id)
         view = self.expect(id, ERROR)
         self.assertEqual((view.error_kind, view.paired), ("unpaired", False))
+
+    def test_tv_sound_belongs_to_the_session(self):
+        self.start(tv())
+        id = "tv:192.168.1.50"
+        self.manager.connect(id)
+        self.expect(id, LIVE)
+        self.assertFalse(self.pc.senders[-1].settings.sound)           # off until somebody switches it on
+        self.manager.update(id, sound=True)
+        self.assertTrue(wait_for(lambda: len(self.pc.senders) == 2))
+        self.expect(id, LIVE)
+        sender = self.pc.senders[-1]
+        self.assertTrue(sender.settings.sound)
+        self.assertEqual(sender.open_audio().key, pool_mod.AUDIO_TV)
+        self.assertEqual(self.manager.view(id).detail, "")
+        sender.on_stats(StreamStats(fps=60, sound="refused"))
+        view = self.manager.view(id)
+        self.assertEqual((view.state, view.detail), (LIVE, "The TV did not accept the sound."))
+        self.manager.update(id, sound=False)
+        self.assertTrue(wait_for(lambda: len(self.pc.senders) == 3))
+        self.expect(id, LIVE)
+        self.assertEqual(self.manager.view(id).detail, "")
 
     def test_a_tv_that_never_answered_is_not_tried_again(self):
         self.start(tv())

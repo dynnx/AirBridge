@@ -38,7 +38,7 @@ class Device:
     fps: int = 60                            #   30 | 60 | 120
     bitrate_mbps: int = 20                   #   2..80
     touch: bool = False                      # iPad only: may control this PC
-    sound: bool = False                      # iPad only
+    sound: bool = False                      # on a TV experimental
     share_out: bool = False                  # iPad only: gets what is copied here, and files
     share_in: bool = False                   # iPad only: may send its clipboard and files here
     auto: bool = True                        # connect as soon as its app is open

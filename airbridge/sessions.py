@@ -111,6 +111,7 @@ class Plan:
     bitrate_kbps: int
     adaptive: bool = True
     lead_ms: float = 0.0                     # TV only
+    sound: bool = False                      # TV only: part of its session, an iPad's comes and goes freely
 
     def settings(self) -> StreamSettings:
         s = StreamSettings(width=self.spec.width, height=self.spec.height, fps=self.spec.fps,
@@ -118,6 +119,7 @@ class Plan:
                            show_cursor=self.spec.show_cursor, adaptive_bitrate=self.adaptive)
         if self.lead_ms:
             s.lead_ms = self.lead_ms
+        s.sound = self.sound
         return s
 
 
@@ -157,7 +159,8 @@ def make_plan(device: Device, source: Source, app: AppSettings, encoder: Any = N
                       height=height, fps=fps, hevc=hevc, quality=quality,
                       show_cursor=app.show_cursor, encoder=app.encoder)
     return Plan(spec, mbps * 1000, app.adaptive_bitrate,
-                float(DELAYS.get(device.delay, DELAYS["normal"])) if device.kind == TV else 0.0)
+                float(DELAYS.get(device.delay, DELAYS["normal"])) if device.kind == TV else 0.0,
+                device.kind == TV and device.sound)
 
 
 # --------------------------------------------------------------------------- touching a shared window
@@ -1261,7 +1264,8 @@ class DeviceManager:
             sender = self._parts.app_sender(self._hub, device.id, settings, opener,
                                             open_audio=self._pool.open_audio, **callbacks)
         elif device.kind == TV:
-            sender = self._parts.tv_sender(device.address, self.app, settings, opener, **callbacks)
+            sender = self._parts.tv_sender(device.address, self.app, settings, opener,
+                                           open_audio=self._pool.open_tv_audio, **callbacks)
         else:
             sender = self._parts.browser_sender(self.app, settings, opener, **callbacks)
         with self._lock:
@@ -1320,6 +1324,9 @@ class DeviceManager:
             if run.token is not token or run.plan is None:
                 return
             spec = run.plan.spec
+            if run.state == LIVE:
+                refused = getattr(stats, "sound", "") == "refused"
+                run.detail = tr("The TV did not accept the sound.") if refused else ""
             run.kbps = int(getattr(stats, "encoder_bitrate_kbps", 0) or 0)
             run.stats = Stats(fps=stats.fps, mbps=stats.bitrate_kbps / 1000, delay_ms=stats.latency_ms,
                               width=stats.width or spec.width, height=stats.height or spec.height,

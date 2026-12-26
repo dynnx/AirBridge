@@ -8,6 +8,7 @@ Sequence, verified live against an Apple TV 4K (tvOS 27):
            (answered with HTTP digest when the TV has "Require Password" on)
     connect the event channel
     SETUP  {streams: [{type: 110, streamConnectionID, latencyMs}]}   -> dataPort
+    (with sound: another SETUP before that one, type 96 - see audio.py)
     connect the data port; RECORD, unless the receiver said "skipRecord"
     ... video over the data port (see mirror.py); POST /feedback every 2 s ...
     TEARDOWN
@@ -34,6 +35,7 @@ from pyatv.protocols.airplay.channels import BaseEventChannel, EventChannel
 from pyatv.support.http import HttpConnection, HttpResponse
 from pyatv.support.rtsp import DigestInfo, RtspSession
 
+from airbridge.sender import audio
 from airbridge.sender.pairing import open_verified_connection
 from airbridge.sender.timing import (DEFAULT_LEAD_MS, ReceiverClock, SenderClock, Timeline,
                                      TimingResponder)
@@ -126,10 +128,15 @@ class MirrorControl:
     def __init__(self, host: str, credentials: str, password: Optional[str] = None, *,
                  identity: Optional[SenderIdentity] = None, port: int = 7000,
                  lead_ms: float = DEFAULT_LEAD_MS, own_clock: bool = False,
-                 log: Optional[Callable[[str], None]] = None,
+                 sound: bool = False, log: Optional[Callable[[str], None]] = None,
                  on_event: Optional[Callable[[Dict[str, Any]], None]] = None) -> None:
         """``lead_ms``: how far ahead frames are due on the TV (that is the visible delay).
-        ``own_clock``: use this PC's clock even if the receiver offers its own."""
+        ``own_clock``: use this PC's clock even if the receiver offers its own.
+        ``sound``: ask for a sound stream too.  ``sound_asked`` tells whether it came to that,
+        ``sound`` is the stream if the receiver agreed."""
+        self._want_sound = sound
+        self.sound_asked = False
+        self.sound: Optional[audio.SoundStream] = None
         self.lead_ms = float(lead_ms)
         self.own_clock = own_clock
         self.timeline = Timeline(self.lead_ms)
@@ -258,6 +265,8 @@ class MirrorControl:
         # it (its timing requests to ``timingPort`` must reach us - see timing.py).  If they
         # are dropped, e.g. by a firewall, it waits ~30 s and accepts nothing else meanwhile.
         self._enter("stream")
+        if self._want_sound:
+            await self._ask_for_sound()
         resp = await self.request("SETUP", body={"streams": [{
             "type": STREAM_TYPE_SCREEN,
             "streamConnectionID": self.stream_connection_id,
@@ -283,6 +292,28 @@ class MirrorControl:
         resp = await self.request("RECORD")
         if resp.code != 200:
             raise SessionError(f"RECORD was refused ({resp.code} {resp.message})")
+
+    async def _ask_for_sound(self) -> None:
+        """A receiver that says no gets the picture alone."""
+        if not audio.takes_sound(self.receiver_info):
+            self._log("no sound: the receiver does not list the format")
+            return
+        sound = audio.SoundStream(self.conn.local_ip, self.conn.remote_ip, self.clock)
+        try:
+            self.sound_asked = True
+            resp = await self.request("SETUP", body={"streams": [audio.describe(
+                self.receiver_info, sound.key, sound.control_port, self.lead_ms)]})
+            data_port, control_port = audio.ports(_plist(resp)) if resp.code == 200 else (0, 0)
+            if not data_port or not control_port:
+                self._log(f"no sound: the receiver answered {resp.code} {resp.message}, "
+                          f"ports {data_port} and {control_port}")
+                return
+            sound.start(data_port, control_port, self.timeline)
+            self.sound, sound = sound, None
+            self._log(f"sound negotiated (ports {data_port} and {control_port})")
+        finally:
+            if sound is not None:
+                sound.close()
 
     # ------------------------------------------------------------------ receiver clock
     def _adopt_receiver_clock(self, resp: HttpResponse, received_ns: int) -> None:
@@ -328,14 +359,17 @@ class MirrorControl:
 
     # ------------------------------------------------------------------ teardown
     async def _teardown(self) -> None:
+        kinds = [STREAM_TYPE_SCREEN] + ([audio.STREAM_TYPE_SOUND] if self.sound is not None else [])
         await self.rtsp.exchange("TEARDOWN", allow_error=True,
-                                 body={"streams": [{"type": STREAM_TYPE_SCREEN}]})
+                                 body={"streams": [{"type": kind} for kind in kinds]})
         await self.rtsp.exchange("TEARDOWN", allow_error=True)
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        if self.sound is not None:
+            self.sound.close()
         if self.rtsp is not None and self.conn is not None:
             try:
                 # bounded: a receiver that stopped answering must not hold up shutdown
