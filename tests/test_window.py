@@ -18,7 +18,7 @@ from PySide6.QtGui import QDropEvent, QFontMetricsF  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from airbridge import model  # noqa: E402
+from airbridge import model, text  # noqa: E402
 from airbridge.app import desk, devices, theme, widgets, window  # noqa: E402
 from airbridge.app.devices import picture_values  # noqa: E402
 from airbridge.displays import Monitor  # noqa: E402
@@ -82,25 +82,40 @@ class Choices(unittest.TestCase):
             control.grab()
         return seen
 
-    def make(self, labels, width, points=theme.BODY):
+    def make(self, labels, width):
         control = widgets.Segmented([(label, i) for i, label in enumerate(labels)])
-        control._font = control._font_selected = theme.font(points)
         control.resize(width, 32)
         self.addCleanup(control.deleteLater)
         return control
 
+    LABELS = ["720p", "1080p", "1440p", "4K", "\u5143\u306e\u30b5\u30a4\u30ba" * 3]
+
     def test_a_long_text_gets_the_room_the_others_do_not_need(self):
-        labels = ["720p", "1080p", "1440p", "4K", "\u5143\u306e\u30b5\u30a4\u30ba"]
-        for points in (theme.BODY, theme.BODY * 1.25, theme.BODY * 1.4):
-            with self.subTest(points):
-                control = self.make(labels, 372, points)
-                self.assertGreaterEqual(372, control.minimumSizeHint().width())
+        """Just enough room for all together, in whatever font this computer has: an equal share would cut the last."""
+        metrics = QFontMetricsF(theme.font(theme.BODY))
+        lengths = [metrics.horizontalAdvance(label) for label in self.LABELS]
+        width = max(300, int(sum(lengths)) + 5 * 9 + 4)
+        self.assertGreater(lengths[-1] + 6, (width - 4) / 5)
+        control = self.make(self.LABELS, width)
+        self.assertGreaterEqual(width, control.minimumSizeHint().width())
+        for control._index in range(5):
+            self.assertEqual(self.shown(control), self.LABELS)
+        for length, given in zip(lengths, control._widths()):
+            self.assertGreaterEqual(given, length + 6)
+        self.assertAlmostEqual(sum(control._widths()), width - 4)
+
+    def test_the_sizes_fit_in_the_panel_in_every_language(self):
+        """In the one text size the app has: it names its sizes itself, so Windows' text size setting does not reach
+        them, and display scaling makes the letters and the control larger together."""
+        self.addCleanup(text.set_language, text.language())
+        for code in text.languages():
+            text.set_language(code)
+            labels = [devices.size_name(height) for height in (720, 1080, 1440, 2160, 0)]
+            with self.subTest(code):
+                control = self.make(labels, devices.CONTROL_WIDTH)
+                self.assertGreaterEqual(devices.CONTROL_WIDTH, control.minimumSizeHint().width())
                 for control._index in range(5):
                     self.assertEqual(self.shown(control), labels)
-                metrics = QFontMetricsF(control._font)
-                for label, width in zip(labels, control._widths()):
-                    self.assertGreaterEqual(width, metrics.horizontalAdvance(label) + 6)
-                self.assertAlmostEqual(sum(control._widths()), 368)
 
     def test_short_texts_stay_equally_wide(self):
         control = self.make(["30 fps", "60 fps", "120 fps"], 372)
@@ -109,7 +124,7 @@ class Choices(unittest.TestCase):
     def test_without_enough_room_nothing_leaves_the_control(self):
         control = self.make(["A rather long text"] * 4, 200)
         self.assertAlmostEqual(sum(control._widths()), 196)
-        self.assertTrue(all(text.endswith("\u2026") for text in self.shown(control)))
+        self.assertTrue(all(label.endswith("\u2026") for label in self.shown(control)))
 
     def test_a_click_meets_the_segment_that_is_seen(self):
         control = self.make(["a", "b", "The long one of the three, by far"], 300)
