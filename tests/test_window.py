@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform == "win32":
+    os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")       # "offscreen" has no fonts of its own there
 os.environ.setdefault("AIRBRIDGE_HOME", tempfile.mkdtemp(prefix="airbridge-test-"))
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
