@@ -3,6 +3,6 @@ pyatv==0.18.0
 PySide6-Essentials>=6.7
 cryptography>=42
 zeroconf>=0.130
-aiohttp>=3.9
+aiohttp>=3.14.5
 ifaddr>=0.2
 srptools>=1.0
