@@ -167,11 +167,26 @@ def write_sums(files: List[Path]) -> Path:
     return sums
 
 
+def version_resource(version: str) -> str:
+    """What Windows shows under Properties, Details of AirBridge.exe, as PyInstaller's --version-file wants it."""
+    numbers = tuple(([int(part) for part in re.match(r"[\d.]+", version)[0].split(".")] + [0] * 4)[:4])
+    texts = {"FileDescription": "AirBridge", "ProductName": "AirBridge", "OriginalFilename": "AirBridge.exe",
+             "FileVersion": version, "ProductVersion": version}
+    strings = ", ".join(f"StringStruct({name!r}, {text!r})" for name, text in texts.items())
+    return (f"VSVersionInfo(ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, mask=0x3f, flags=0x0, OS=0x40004, "
+            "fileType=0x1, subtype=0x0, date=(0, 0)), kids=["
+            f"StringFileInfo([StringTable('040904B0', [{strings}])]), VarFileInfo([VarStruct('Translation', [1033, 1200])])])\n")
+
+
 def build_app() -> None:
+    resource = ROOT / "build" / "version.txt"
+    resource.parent.mkdir(exist_ok=True)
+    resource.write_text(version_resource(__version__), encoding="utf-8")
     command = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
         "--name", "AirBridge",
         "--icon", str(ROOT / "assets" / "airbridge.ico"),
+        "--version-file", str(resource),
         "--paths", str(ROOT),
         "--distpath", str(DIST),
         "--workpath", str(ROOT / "build" / "pyinstaller"),

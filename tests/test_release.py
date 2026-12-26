@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_release  # noqa: E402
-from airbridge import __version__  # noqa: E402
+from airbridge import __version__, updater  # noqa: E402
 
 PAGES = [*ROOT.glob("*.md"), *(p for p in (ROOT / "docs").glob("*.md") if p.name not in build_release.NOT_SHIPPED)]
 
@@ -45,6 +45,25 @@ class Links(unittest.TestCase):
 class Release(unittest.TestCase):
     def test_changelog_has_this_version(self):
         self.assertRegex((ROOT / "CHANGELOG.md").read_text("utf-8"), rf"(?m)^## {re.escape(__version__)}\b")
+
+    def test_the_program_file_says_its_version(self):
+        """Read the way PyInstaller reads it."""
+        kinds = ("VSVersionInfo", "FixedFileInfo", "StringFileInfo", "StringTable", "StringStruct", "VarFileInfo", "VarStruct")
+        made = []
+        names = {kind: (lambda *a, _kind=kind, **k: made.append((_kind, a, k))) for kind in kinds}
+        for version, numbers in (("2.2.0.1", (2, 2, 0, 1)), ("2.3.0", (2, 3, 0, 0)), ("2.3.0-beta.4", (2, 3, 0, 0))):
+            with self.subTest(version):
+                made.clear()
+                eval(build_release.version_resource(version), names)  # noqa: S307
+                fixed = next(k for kind, _, k in made if kind == "FixedFileInfo")
+                self.assertEqual((fixed["filevers"], fixed["prodvers"]), (numbers, numbers))
+                strings = dict(a for kind, a, _ in made if kind == "StringStruct")
+                self.assertEqual((strings["FileVersion"], strings["ProductVersion"]), (version, version))
+
+    def test_a_test_version_lies_between_the_published_ones(self):
+        """The update check must neither offer the version before it again nor miss the one after it."""
+        self.assertFalse(updater.newer("v2.2.0", "2.2.0.1"))
+        self.assertTrue(updater.newer("v2.2.1", "2.2.0.1"))
 
     def test_no_private_paths(self):
         for page in PAGES:
