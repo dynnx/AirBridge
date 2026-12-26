@@ -1,0 +1,39 @@
+# Compiles the iPad app.  The result is unsigned: a sideloading tool signs it with your Apple ID.
+name: iPad app
+on:
+  push:
+    branches: [main]
+    paths: ["ipad-app/**", "docs/protocol-vectors.json", ".github/workflows/ipad-app.yml"]
+  pull_request:
+    paths: ["ipad-app/**", "docs/protocol-vectors.json", ".github/workflows/ipad-app.yml"]
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check the encryption against known values
+        run: |
+          set -euo pipefail
+          swiftc ipad-app/AirBridge/Core/Crypto.swift ipad-app/Tests/VectorCheck/main.swift -o "$RUNNER_TEMP/vectorcheck"
+          "$RUNNER_TEMP/vectorcheck" docs/protocol-vectors.json
+      - name: Build
+        run: |
+          set -euo pipefail
+          xcodebuild -project ipad-app/AirBridge.xcodeproj -target AirBridge -configuration Release \
+            -sdk iphoneos SYMROOT="$PWD/out" CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R out/Release-iphoneos/AirBridge.app Payload/
+          zip -qry AirBridge-iPad-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ipad
+          path: AirBridge-iPad-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0

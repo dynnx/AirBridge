@@ -14,7 +14,7 @@ try {
     $before = if (Test-Path $target) { (Get-Item $target).LastWriteTimeUtc } else { [datetime]::MinValue }
 
     # One argument with no double quotes in it: Windows PowerShell would mangle those.
-    & $bash -lc 'gcc -O2 -Wall -o build/airbridge-capture.exe capture/airbridge-capture.c $(pkgconf --cflags --libs gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0) -lwinmm'
+    & $bash -lc 'gcc -O2 -Wall -o build/airbridge-capture.exe capture/airbridge-capture.c capture/window-source.c $(pkgconf --cflags --libs gstreamer-1.0 gstreamer-base-1.0 gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-d3d11-1.0) -ld3d11 -lruntimeobject -lwinmm'
     if ($LASTEXITCODE -ne 0) { Write-Host "compile failed (exit $LASTEXITCODE)"; exit $LASTEXITCODE }
     if (-not (Test-Path $target) -or (Get-Item $target).LastWriteTimeUtc -le $before) {
         Write-Host 'compile reported success but the helper was not rebuilt (is it still running?)'; exit 1

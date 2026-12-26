@@ -15,10 +15,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from airbridge.encoders import NVENC, Encoder, find_screen
 from airbridge.paths import APP_DIR, NATIVE_HELPER, PROJECT_ROOT
 
 REC_VCODEC, REC_VIDEO, REC_AUDIO, REC_ACODEC, REC_LOG = 1, 2, 3, 4, 9
 FLAG_KEY, FLAG_HEVC = 1, 2
+
+# Parts of REC_LOG texts of a window capture.  "ERROR" ends the stream, "WARNING" and "INFO" do not.
+WINDOW_CLOSED = "The window was closed"             # ERROR
+WINDOW_MINIMISED = "The window is minimised"        # WARNING, the last picture stays
+WINDOW_BACK = "The window is back"                  # INFO
 
 
 @dataclass
@@ -108,51 +114,127 @@ def vbv_kbit(bitrate_kbps: int, fps: int) -> int:
     return max(64, int(bitrate_kbps * 1.5 / max(1, fps)))
 
 
-def _encoder_chain(hevc: bool, bitrate_kbps: int, gop: int, fps: int, quality: str = "speed") -> str:
-    """NVENC tuned for the shortest possible delay (measured ~1.7 ms per 1080p frame)."""
-    enc = "nvd3d11h265enc" if hevc else "nvd3d11h264enc"
+GPU_MEMORY = "video/x-raw(memory:D3D11Memory)"
+NEVER = 100_000                          # key frame distance: only when asked for
+
+
+def _encoder_settings(encoder: Encoder, hevc: bool, bitrate_kbps: int, gop: int, fps: int,
+                      quality: str) -> str:
+    """Constant bitrate, no reordering, shortest delay; every encoder has its own words and units."""
+    kbps, vbv = int(bitrate_kbps), vbv_kbit(bitrate_kbps, fps)
+    distance = int(gop) if gop > 0 else NEVER
+    if encoder.id == "nvenc":
+        return (f"preset={ENCODER_PRESETS.get(quality, 'p1')} tune=ultra-low-latency zerolatency=true "
+                f"rc-mode=cbr bitrate={kbps} vbv-buffer-size={vbv} gop-size={int(gop)} bframes=0 aud=false")
+    if encoder.id == "amf":
+        preset = {"balanced": "balanced", "quality": "quality"}.get(quality, "speed")
+        return (f"usage=ultra-low-latency preset={preset} rate-control=cbr bitrate={kbps} "
+                f"gop-size={distance} ref-frames=1 aud=false"
+                + ("" if hevc else " b-frames=0 max-b-frames=0"))
+    if encoder.id == "qsv":
+        usage = {"balanced": 4, "quality": 2}.get(quality, 7)
+        return (f"low-latency=true target-usage={usage} rate-control=cbr bitrate={kbps} "
+                f"gop-size={min(distance, 65535)} b-frames=0 ref-frames=1")
+    if encoder.id == "mf":               # its VBV is in bytes
+        speed = {"balanced": 50, "quality": 100}.get(quality, 0)
+        return (f"low-latency=true rc-mode=cbr bitrate={kbps} vbv-buffer-size={vbv * 125} "
+                f"gop-size={distance} quality-vs-speed={speed}")
+    return (f"usage-type=camera complexity=low rate-control=bitrate bitrate={kbps * 1000} "
+            f"gop-size={distance} scene-change-detection=false slice-mode=auto multi-thread=0")
+
+
+def _encoder_chain(hevc: bool, bitrate_kbps: int, gop: int, fps: int, quality: str = "speed",
+                   encoder: Encoder = NVENC) -> str:
+    """The encoder and what follows it (NVENC takes ~1.7 ms per 1080p frame)."""
     parse = "h265parse" if hevc else "h264parse"
     caps = ("video/x-h265,stream-format=hvc1,alignment=au" if hevc
             else "video/x-h264,stream-format=avc,alignment=au")
-    preset = ENCODER_PRESETS.get(quality, "p1")
-    return (
-        f"{enc} name=enc preset={preset} tune=ultra-low-latency zerolatency=true rc-mode=cbr "
-        f"bitrate={int(bitrate_kbps)} vbv-buffer-size={vbv_kbit(bitrate_kbps, fps)} "
-        f"gop-size={int(gop)} bframes=0 aud=false ! {parse} ! {caps} ! appsink name=vsink"
-    )
+    settings = _encoder_settings(encoder, hevc, bitrate_kbps, gop, fps, quality)
+    return f"{encoder.element(hevc)} name=enc {settings} ! {parse} ! {caps} ! appsink name=vsink"
+
+
+def _fit(width: int, height: int, encoder: Encoder, same_gpu: bool = True) -> str:
+    """Scales on the graphics card to exactly this size (black bars, never stretched).
+
+    An encoder on another graphics card, or in software, gets the finished small picture through
+    main memory (about 0.5 ms for 1080p).
+    """
+    raw = "I420" if encoder.id == "software" else "NV12"
+    text = (f"d3d11convert add-borders=true ! {GPU_MEMORY},format={raw},width={int(width)},"
+            f"height={int(height)},pixel-aspect-ratio=1/1 ! ")
+    if encoder.id == "software" or not same_gpu:
+        text += f"d3d11download ! video/x-raw,format={raw} ! "
+    return text
 
 
 def test_pipeline(width: int = 1280, height: int = 720, fps: int = 60, bitrate_kbps: int = 15000,
-                  hevc: bool = False, gop: int = 60, pattern: str = "ball") -> str:
+                  hevc: bool = False, gop: int = 60, pattern: str = "ball",
+                  encoder: Optional[Encoder] = None) -> str:
     """Synthetic moving picture (for protocol tests; no screen capture involved)."""
+    encoder = encoder or NVENC
+    raw = "I420" if encoder.id == "software" else "NV12"
     return (
         f"videotestsrc name=src is-live=true pattern={pattern} ! "
-        f"video/x-raw,framerate={int(fps)}/1,width={int(width)},height={int(height)},format=NV12 ! "
-        f"d3d11upload ! " + _encoder_chain(hevc, bitrate_kbps, gop, fps)
+        f"video/x-raw,framerate={int(fps)}/1,width={int(width)},height={int(height)},format={raw} ! "
+        + _encoder_chain(hevc, bitrate_kbps, gop, fps, encoder=encoder)
+    )
+
+
+def speed_test_pipeline(width: int, height: int, frames: int, encoder: Encoder, hevc: bool = False) -> str:
+    """A few moving pictures as fast as the encoder takes them, then the end."""
+    raw = "I420" if encoder.id == "software" else "NV12"
+    return (
+        f"videotestsrc name=src num-buffers={int(frames)} horizontal-speed=8 ! "
+        f"video/x-raw,framerate=60/1,width={int(width)},height={int(height)},format={raw} ! "
+        + _encoder_chain(hevc, 20000, -1, 60, encoder=encoder)
     )
 
 
 def screen_pipeline(monitor_index: int = 0, width: int = 1920, height: int = 1080, fps: int = 60,
                     bitrate_kbps: int = 20000, hevc: bool = False, gop: int = -1,
                     show_cursor: bool = True, monitor_handle: Optional[int] = None,
-                    quality: str = "speed") -> str:
-    """Zero-copy desktop capture: DXGI duplication -> GPU scale/convert -> NVENC.
+                    quality: str = "speed", encoder: Optional[Encoder] = None,
+                    window_handle: Optional[int] = None) -> str:
+    """A screen or one window -> scaled on the graphics card -> encoder.
 
     Frames stay on the GPU from the desktop to the encoder (about 2.6 ms end to
     end).  ``videorate drop-only`` pins the cadence to exactly ``fps`` without
     adding delay - the capture source overshoots on very fast monitors.
+
+    ``encoder`` comes from encoders.choose(); None means NVIDIA.  The picture always has the
+    given size: other shapes get black bars.  A closed window ends the stream (WINDOW_CLOSED),
+    a minimised one keeps its last picture.
     """
+    encoder = encoder or NVENC
+    cursor = "true" if show_cursor else "false"
+    chain = _encoder_chain(hevc, bitrate_kbps, gop, fps, quality, encoder)
+    if window_handle:                    # this source paces itself and works on the encoder's own card
+        return (f"airbridgewindowsrc name=src handle={int(window_handle)} fps={int(fps)} "
+                f"show-cursor={cursor} ! " + _fit(width, height, encoder) + chain)
+    gpu, output = find_screen(monitor_handle, monitor_index)
+    if output is not None and output.turned:       # portrait: this way in, pictures always arrive upright
+        return (f"airbridgewindowsrc name=src monitor={output.monitor} fps={int(fps)} show-cursor={cursor} ! "
+                + _fit(width, height, encoder) + chain)
     if monitor_handle:
         which = f"monitor-handle={int(monitor_handle)}"
     else:
         which = f"monitor-index={int(monitor_index)}"
-    cursor = "true" if show_cursor else "false"
-    gpu = "video/x-raw(memory:D3D11Memory)"
+    same_gpu = gpu is None or encoder.gpu == (0, 0) or encoder.gpu == gpu.model
     return (
-        f"d3d11screencapturesrc name=src {which} show-cursor={cursor} ! {gpu},framerate={int(fps)}/1 ! "
-        f"videorate drop-only=true ! {gpu},framerate={int(fps)}/1 ! "
-        f"d3d11convert ! {gpu},format=NV12,width={int(width)},height={int(height)} ! "
-        + _encoder_chain(hevc, bitrate_kbps, gop, fps, quality)
+        f"d3d11screencapturesrc name=src {which} show-cursor={cursor} ! "
+        f"{GPU_MEMORY},framerate={int(fps)}/1 ! videorate drop-only=true ! "
+        f"{GPU_MEMORY},framerate={int(fps)}/1 ! "
+        + _fit(width, height, encoder, same_gpu) + chain
+    )
+
+
+def audio_pipeline() -> str:
+    """What the PC plays (default output), as 10 ms pieces of 48 kHz stereo 16-bit sound."""
+    return (
+        "wasapi2src name=audio loopback=true low-latency=true continue-on-error=true ! "
+        "audioconvert dithering=none ! audioresample ! "
+        "audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved ! "
+        "audiobuffersplit output-buffer-duration=1/100 ! appsink name=asink"
     )
 
 
@@ -223,6 +305,12 @@ class CaptureProcess:
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def kill(self) -> None:
+        """End the helper at once, from any thread; read_record then returns None."""
+        proc = self.proc
+        if proc is not None:
+            proc.kill()
+
     def stop(self) -> None:
         """Ask the helper to quit (it exits within ~0.1 s, reader or not); kill it if it won't."""
         proc = self.proc
@@ -237,5 +325,8 @@ class CaptureProcess:
         try:
             proc.wait(timeout=1.5)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            try:
+                proc.kill()
+            except OSError:              # it is ending already, but stuck in a driver: nothing helps there
+                pass
         self.proc = None

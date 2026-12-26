@@ -1,0 +1,56 @@
+name: It works on my PC
+description: Two minutes that tell others whether their hardware will work
+title: "Works: "
+labels: [compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        AirBridge was first tested on very few machines, so every one of these helps. "It half works" is welcome too.
+  - type: input
+    id: graphics
+    attributes:
+      label: Graphics card
+      placeholder: Intel Iris Xe (laptop)
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows
+      placeholder: Windows 10 22H2
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: iPad or Apple TV, and its system version
+      placeholder: iPad mini (6th generation), iPadOS 18
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AirBridge version
+    validations:
+      required: true
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked?
+      options:
+        - label: iPad app over the cable
+        - label: iPad app over Wi-Fi
+        - label: Apple TV
+        - label: Safari page
+        - label: Extra screen
+        - label: Touch
+        - label: Apple Pencil
+        - label: Keyboard or trackpad on the iPad
+        - label: Sound on the iPad
+        - label: Several devices at once
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Speed, and anything that was not right
+      description: Frames per second, delay and encoder, as AirBridge shows them

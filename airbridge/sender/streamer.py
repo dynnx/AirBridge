@@ -10,6 +10,8 @@ moment the encoder emits it; if the network cannot keep up, back-pressure travel
 through the (small) socket buffer and the helper's 4-frame queue straight to the
 capture source, which then simply grabs a newer desktop image - so delay stays
 bounded instead of growing - and the bitrate is lowered until the link is calm.
+(When several devices show the same picture, ``open_capture`` hands out a share of one
+helper and a slow receiver skips to the next key frame instead: see airbridge/pool.py.)
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ import asyncio
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Protocol
 
 from airbridge.capture import (
     REC_LOG,
@@ -47,6 +49,20 @@ STREAM_TIMEOUT = 12.0     # the receiver heard our clock but still did not open 
 
 FIREWALL_MESSAGE = ("Windows Firewall is blocking AirBridge: the TV's clock requests "
                     "cannot reach this PC")
+
+
+NO_ENCODER_MESSAGE = "no graphics card that can encode video was found on this PC"
+CLOSED_MESSAGE = "the Apple TV closed the connection"          # by a person there, usually: do not insist
+SILENT_MESSAGE = "the Apple TV stopped responding"
+
+
+class CaptureLike(Protocol):
+    """What a sender needs from a CaptureProcess, or from a share of one (pool.Subscription)."""
+    def start(self) -> None: ...
+    def read_record(self) -> Any: ...
+    def request_keyframe(self) -> None: ...
+    def set_bitrate(self, kbps: int, vbv: Optional[int] = None) -> None: ...
+    def stop(self) -> None: ...
 
 
 @dataclass
@@ -88,7 +104,9 @@ class MirrorSender:
     """Mirror a monitor (or a test pattern) to an AirPlay receiver."""
 
     def __init__(self, host: str, settings: Optional[StreamSettings] = None,
-                 source: Optional[Source] = None, *, identity: Optional[SenderIdentity] = None,
+                 source: Optional[Source] = None, *,
+                 open_capture: Optional[Callable[[], CaptureLike]] = None,
+                 identity: Optional[SenderIdentity] = None,
                  on_state: Optional[Callable[[str, Optional[str]], None]] = None,
                  on_stats: Optional[Callable[[StreamStats], None]] = None,
                  log: Optional[Callable[[str], None]] = None) -> None:
@@ -96,6 +114,7 @@ class MirrorSender:
         self.settings = settings or StreamSettings()
         self.source = source or Source()
         self.identity = identity or SenderIdentity()
+        self._open_capture = open_capture or (lambda: CaptureProcess(self._pipeline()))
         self._on_state = on_state
         self._on_stats = on_stats
         self._log = log or (lambda msg: None)
@@ -103,7 +122,7 @@ class MirrorSender:
         self._stop = threading.Event()
         self.state = "idle"
         self.error: Optional[str] = None
-        self._capture: Optional[CaptureProcess] = None
+        self._capture: Optional[CaptureLike] = None
         self._video: Optional[VideoConfig] = None
         self._pump_error: Optional[str] = None
         self._helper_log = ""
@@ -140,6 +159,10 @@ class MirrorSender:
         capture = self._capture
         if capture is not None:
             capture.request_keyframe()
+
+    def set_bitrate(self, kbps: int) -> None:
+        """Another bitrate for a running picture, without a new session."""
+        self.settings.bitrate_kbps = int(kbps)           # the pump notices with the next frame
 
     # ------------------------------------------------------------------ internals
     def _set_state(self, state: str, error: Optional[str] = None) -> None:
@@ -191,7 +214,7 @@ class MirrorSender:
         if not credentials:
             raise SessionError("this Apple TV is not paired yet")
         self._set_state("connecting")
-        capture: Optional[CaptureProcess] = None
+        capture: Optional[CaptureLike] = None
         stream: Optional[MirrorStream] = None
         control = self._new_control(credentials, self.settings.own_clock)
         try:
@@ -207,8 +230,13 @@ class MirrorSender:
             stream = MirrorStream(self.host, control.data_port, out_key,
                                   local_addr=control.conn.local_ip)
             await control.start()
-            capture = CaptureProcess(self._pipeline())
-            capture.start()
+            capture = self._open_capture()
+            try:
+                await asyncio.to_thread(capture.start)      # may have to try the encoders first
+            except Exception as exc:  # noqa: BLE001
+                if type(exc).__name__ == "NoEncoder":
+                    raise SessionError(NO_ENCODER_MESSAGE) from exc
+                raise SessionError(f"screen capture could not start ({exc})") from exc
             self._capture = capture
             self._started_at = time.monotonic()
             pump = threading.Thread(target=self._pump,
@@ -289,7 +317,7 @@ class MirrorSender:
                 except Exception:  # noqa: BLE001
                     failures += 1
                 if failures >= 3:
-                    raise SessionError("the Apple TV stopped responding")
+                    raise SessionError(SILENT_MESSAGE)
             if now - last_stats >= 1.0:
                 self._emit_stats(now - last_stats)
                 last_stats = now
@@ -316,7 +344,7 @@ class MirrorSender:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _pump(self, capture: CaptureProcess, stream: MirrorStream, clock,
+    def _pump(self, capture: CaptureLike, stream: MirrorStream, clock,
               timeline: Timeline) -> None:
         raise_thread_priority()
         s = self.settings
@@ -326,14 +354,14 @@ class MirrorSender:
         blocked = 0.0
         window = calm_since = heartbeat = time.monotonic()
         try:
+            capture.set_bitrate(current, vbv_kbit(current, s.fps))      # it may have changed while connecting
             while not self._stop.is_set():
                 rec = capture.read_record()
                 if rec is None:
                     if not self._stop.is_set():
                         detail = self._helper_log or "the encoder pipeline ended"
                         if "nvd3d11h26" in detail or "nvcodec" in detail.lower():
-                            self._pump_error = ("no NVIDIA encoder (NVENC) was found on this PC; "
-                                                "AirBridge needs an NVIDIA graphics card for now")
+                            self._pump_error = NO_ENCODER_MESSAGE
                         else:
                             self._pump_error = f"screen capture stopped ({detail})"
                     return
@@ -355,6 +383,9 @@ class MirrorSender:
                         self._frames_total += 1
 
                     now = time.monotonic()
+                    if target != s.bitrate_kbps:                    # set_bitrate()
+                        target = current = self._encoder_kbps = int(s.bitrate_kbps)
+                        capture.set_bitrate(current, vbv_kbit(current, s.fps))
                     if s.adaptive_bitrate and stream.last_send_seconds > 0.004:
                         blocked += stream.last_send_seconds
                     if now - heartbeat >= 1.0:
@@ -386,7 +417,7 @@ class MirrorSender:
         except MirrorStreamError as exc:
             if not self._stop.is_set():
                 self._log(f"video connection ended: {exc}")
-                self._pump_error = ("the Apple TV closed the connection "
-                                    "(mirroring was stopped on the TV, or the network dropped)")
+                late = isinstance(exc.__cause__, TimeoutError) or "timed out" in str(exc)
+                self._pump_error = SILENT_MESSAGE if late else CLOSED_MESSAGE
         except Exception as exc:  # noqa: BLE001
             self._pump_error = f"{type(exc).__name__}: {exc}"

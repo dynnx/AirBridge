@@ -1,20 +1,34 @@
-"""Monitor enumeration and display-mode helpers (Win32 via ctypes)."""
+"""Monitors: list them, change their mode, position and scaling (Win32 via ctypes).
+
+Changing a mode can give a monitor another HMONITOR, so look it up again (find_monitor)
+before using ``handle`` after a change.
+"""
 from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import functools
+import re
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Set, Tuple
 
 ENUM_CURRENT_SETTINGS = -1
 MONITORINFOF_PRIMARY = 0x1
+DM_POSITION = 0x00000020
+DM_DISPLAYORIENTATION = 0x00000080
 DM_PELSWIDTH = 0x00080000
 DM_PELSHEIGHT = 0x00100000
 DM_DISPLAYFREQUENCY = 0x00400000
 CDS_UPDATEREGISTRY = 0x00000001
+CDS_NORESET = 0x10000000
+EDD_GET_DEVICE_INTERFACE_NAME = 0x1
 DISP_CHANGE_SUCCESSFUL = 0
 SDC_TOPOLOGY_EXTEND = 0x00000004
 SDC_APPLY = 0x00000080
+LANDSCAPE, PORTRAIT = 0, 1                       # DMDO_DEFAULT, DMDO_90
+
+VIRTUAL_HARDWARE = "PSCCDD0"                     # how Windows names the virtual driver's monitors
+SCALES = (100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500)      # the steps Windows knows
 
 
 class MONITORINFOEXW(ctypes.Structure):
@@ -59,6 +73,17 @@ class Monitor:
     primary: bool
     name: str = ""         # monitor description
     device_id: str = ""
+    path: str = ""         # device interface; unlike ``device`` never reused for another connector
+
+    @property
+    def virtual(self) -> bool:
+        return VIRTUAL_HARDWARE in self.device_id.upper() or VIRTUAL_HARDWARE in self.path.upper()
+
+    @property
+    def connector(self) -> int:
+        """Number of the connector it is plugged into, -1 when unknown."""
+        match = re.search(r"UID(\d+)", self.path, re.IGNORECASE)
+        return int(match.group(1)) if match else -1
 
     @property
     def label(self) -> str:
@@ -67,8 +92,9 @@ class Monitor:
         return f"Display {number} \u2014 {self.width}\u00d7{self.height}{suffix}"
 
 
+@functools.lru_cache(maxsize=1)
 def _user32():
-    user32 = ctypes.windll.user32
+    user32 = ctypes.WinDLL("user32")              # private: other modules type the shared one
     user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFOEXW)]
     user32.GetMonitorInfoW.restype = wt.BOOL
     user32.EnumDisplaySettingsW.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.POINTER(DEVMODEW)]
@@ -78,6 +104,11 @@ def _user32():
     user32.ChangeDisplaySettingsExW.argtypes = [wt.LPCWSTR, ctypes.POINTER(DEVMODEW), wt.HWND,
                                                 wt.DWORD, wt.LPVOID]
     user32.ChangeDisplaySettingsExW.restype = wt.LONG
+    user32.GetDisplayConfigBufferSizes.argtypes = [wt.UINT, ctypes.POINTER(wt.UINT), ctypes.POINTER(wt.UINT)]
+    user32.QueryDisplayConfig.argtypes = [wt.UINT, ctypes.POINTER(wt.UINT), ctypes.c_void_p,
+                                          ctypes.POINTER(wt.UINT), ctypes.c_void_p, ctypes.c_void_p]
+    user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+    user32.DisplayConfigSetDeviceInfo.argtypes = [ctypes.c_void_p]
     return user32
 
 
@@ -101,15 +132,17 @@ def list_monitors() -> List[Monitor]:
             width, height = int(mode.dmPelsWidth), int(mode.dmPelsHeight)
             x, y = int(mode.dmPositionX), int(mode.dmPositionY)
             refresh = int(mode.dmDisplayFrequency) or 60
-        name = device_id = ""
+        name = device_id = path = ""
         dd = DISPLAY_DEVICEW()
         dd.cb = ctypes.sizeof(DISPLAY_DEVICEW)
         if user32.EnumDisplayDevicesW(info.szDevice, 0, ctypes.byref(dd), 0):
             name, device_id = dd.DeviceString, dd.DeviceID
+        if user32.EnumDisplayDevicesW(info.szDevice, 0, ctypes.byref(dd), EDD_GET_DEVICE_INTERFACE_NAME):
+            path = dd.DeviceID
         found.append(Monitor(handle=int(hmon or 0), device=info.szDevice, x=x, y=y, width=width,
                              height=height, refresh=refresh,
                              primary=bool(info.dwFlags & MONITORINFOF_PRIMARY),
-                             name=name, device_id=device_id))
+                             name=name, device_id=device_id, path=path))
         return True
 
     user32.EnumDisplayMonitors(None, None, proc_type(callback), 0)
@@ -142,19 +175,210 @@ def side_of_primary(device: str) -> str:
     return ""
 
 
-def set_mode(device: str, width: int, height: int, refresh: int = 60) -> bool:
-    """Switch a display to the given mode.  Returns True on success."""
-    user32 = _user32()
+def _current_mode(device: str) -> Optional[DEVMODEW]:
     mode = DEVMODEW()
     mode.dmSize = ctypes.sizeof(DEVMODEW)
-    if not user32.EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS & 0xFFFFFFFF, ctypes.byref(mode)):
+    if _user32().EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS & 0xFFFFFFFF, ctypes.byref(mode)):
+        return mode
+    return None
+
+
+def list_modes(device: str) -> Set[Tuple[int, int, int]]:
+    """(width, height, refresh) of every mode a display offers, as if it were not turned."""
+    current = _current_mode(device)
+    turned = current is not None and current.dmDisplayOrientation % 2 == 1
+    found: Set[Tuple[int, int, int]] = set()
+    mode = DEVMODEW()
+    mode.dmSize = ctypes.sizeof(DEVMODEW)
+    index = 0
+    while _user32().EnumDisplaySettingsW(device, index, ctypes.byref(mode)):
+        width, height = int(mode.dmPelsWidth), int(mode.dmPelsHeight)
+        found.add((height, width, int(mode.dmDisplayFrequency)) if turned
+                  else (width, height, int(mode.dmDisplayFrequency)))
+        index += 1
+    return found
+
+
+def set_mode(device: str, width: int, height: int, refresh: int = 60,
+             orientation: Optional[int] = None) -> bool:
+    """Switch a display to the given mode.  Returns True on success.
+
+    With ``orientation`` PORTRAIT the picture is turned; width and height are those of the
+    turned desktop (1640 x 2360).  None leaves the orientation alone.
+    """
+    mode = _current_mode(device)
+    if mode is None:
         return False
     mode.dmPelsWidth = int(width)
     mode.dmPelsHeight = int(height)
     mode.dmDisplayFrequency = int(refresh)
     mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY
-    result = user32.ChangeDisplaySettingsExW(device, ctypes.byref(mode), None, CDS_UPDATEREGISTRY, None)
+    if orientation is not None:
+        mode.dmDisplayOrientation = int(orientation)
+        mode.dmFields |= DM_DISPLAYORIENTATION
+    result = _user32().ChangeDisplaySettingsExW(device, ctypes.byref(mode), None, CDS_UPDATEREGISTRY, None)
     return result == DISP_CHANGE_SUCCESSFUL
+
+
+# --------------------------------------------------------------------------- arrangement
+def positions() -> Dict[str, Tuple[int, int]]:
+    """Top left corner of every monitor; the main display is at 0, 0."""
+    return {monitor.device: (monitor.x, monitor.y) for monitor in list_monitors()}
+
+
+def arrange(wanted: Mapping[str, Tuple[int, int]]) -> bool:
+    """Move several monitors in one go.  True when Windows accepted the arrangement.
+
+    The main display always stays at 0, 0: if ``wanted`` puts it elsewhere, the others are
+    taken relative to it.  Windows allows neither gaps nor overlaps and shifts monitors until
+    they touch, so ask positions() where they really are.
+    """
+    monitors = {monitor.device.lower(): monitor for monitor in list_monitors()}
+    places = {device.lower(): (int(x), int(y)) for device, (x, y) in wanted.items()}
+    if any(device not in monitors for device in places):
+        return False
+    main = next((device for device, monitor in monitors.items() if monitor.primary), "")
+    off_x, off_y = places.pop(main, (0, 0))
+    moves = {device: (x - off_x, y - off_y) for device, (x, y) in places.items()}
+    moves = {device: place for device, place in moves.items()
+             if place != (monitors[device].x, monitors[device].y)}
+    if not moves:
+        return True
+    user32 = _user32()
+    accepted = True
+    for device, (x, y) in moves.items():
+        mode = DEVMODEW()
+        mode.dmSize = ctypes.sizeof(DEVMODEW)
+        mode.dmFields = DM_POSITION
+        mode.dmPositionX, mode.dmPositionY = x, y
+        accepted &= user32.ChangeDisplaySettingsExW(
+            monitors[device].device, ctypes.byref(mode), None, CDS_UPDATEREGISTRY | CDS_NORESET,
+            None) == DISP_CHANGE_SUCCESSFUL
+    # Even after a refusal: what was noted above must not wait for somebody else's next change.
+    return user32.ChangeDisplaySettingsExW(None, None, None, 0, None) == DISP_CHANGE_SUCCESSFUL and accepted
+
+
+def set_position(device: str, x: int, y: int) -> bool:
+    """Move one monitor (see arrange).  The main display cannot be moved: it is 0, 0."""
+    monitor = find_monitor(device)
+    if monitor is None or monitor.primary:
+        return False
+    return arrange({device: (x, y)})
+
+
+# --------------------------------------------------------------------------- scaling
+# Windows' own settings page uses these two requests; they are not documented, so every
+# failure here only means "cannot be changed".  Values are steps counted from the
+# scaling Windows recommends for the monitor.
+_GET_SOURCE_NAME, _GET_SCALE, _SET_SCALE = 1, -3, -4
+
+
+class _LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wt.DWORD), ("HighPart", wt.LONG)]
+
+
+class _InfoHeader(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int32), ("size", ctypes.c_uint32), ("adapterId", _LUID),
+                ("id", ctypes.c_uint32)]
+
+
+class _SourceName(ctypes.Structure):
+    _fields_ = [("header", _InfoHeader), ("viewGdiDeviceName", wt.WCHAR * 32)]
+
+
+class _ScaleGet(ctypes.Structure):
+    _fields_ = [("header", _InfoHeader), ("minimum", ctypes.c_int32), ("current", ctypes.c_int32),
+                ("maximum", ctypes.c_int32)]
+
+
+class _ScaleSet(ctypes.Structure):
+    _fields_ = [("header", _InfoHeader), ("wanted", ctypes.c_int32)]
+
+
+class _PathInfo(ctypes.Structure):               # DISPLAYCONFIG_PATH_INFO; only the source matters
+    _fields_ = [("adapterId", _LUID), ("sourceId", ctypes.c_uint32), ("rest", ctypes.c_uint32 * 15)]
+
+
+class _ModeInfo(ctypes.Structure):               # DISPLAYCONFIG_MODE_INFO
+    _fields_ = [("rest", ctypes.c_uint64 * 8)]
+
+
+def _header(kind: int, structure, adapter: _LUID, source: int) -> _InfoHeader:
+    return _InfoHeader(kind, ctypes.sizeof(structure), adapter, source)
+
+
+def _scale_info(device: str) -> Optional[_ScaleGet]:
+    user32 = _user32()
+    path_count, mode_count = wt.UINT(0), wt.UINT(0)
+    only_active = 2
+    if user32.GetDisplayConfigBufferSizes(only_active, ctypes.byref(path_count), ctypes.byref(mode_count)):
+        return None
+    paths, modes = (_PathInfo * path_count.value)(), (_ModeInfo * mode_count.value)()
+    if user32.QueryDisplayConfig(only_active, ctypes.byref(path_count), paths,
+                                 ctypes.byref(mode_count), modes, None):
+        return None
+    for path in paths[:path_count.value]:
+        name = _SourceName(_header(_GET_SOURCE_NAME, _SourceName, path.adapterId, path.sourceId))
+        if (user32.DisplayConfigGetDeviceInfo(ctypes.byref(name))
+                or name.viewGdiDeviceName.lower() != device.lower()):
+            continue
+        info = _ScaleGet(_header(_GET_SCALE, _ScaleGet, path.adapterId, path.sourceId))
+        if user32.DisplayConfigGetDeviceInfo(ctypes.byref(info)):
+            return None
+        # A later Windows might answer something else: believe only what makes sense.
+        if not (-len(SCALES) < info.minimum <= 0 <= info.maximum
+                and info.maximum - info.minimum < len(SCALES)):
+            return None
+        return info
+    return None
+
+
+def get_scale(device: str) -> int:
+    """Windows' scaling of a monitor in percent, 0 when it cannot be read."""
+    try:
+        info = _scale_info(device)
+    except (OSError, AttributeError):
+        return 0
+    if info is None:
+        return 0
+    return SCALES[min(max(info.current, info.minimum), info.maximum) - info.minimum]
+
+
+def set_scale(device: str, percent: int) -> bool:
+    """Set a monitor's scaling to the nearest step it allows; 0 = what suits its size.
+
+    True when the monitor has that scaling afterwards.
+    """
+    if percent <= 0:
+        monitor = find_monitor(device)
+        if monitor is None:
+            return False
+        percent = automatic_scale(monitor.width, monitor.height)
+    try:
+        info = _scale_info(device)
+        if info is None:
+            return False
+        allowed = SCALES[:info.maximum - info.minimum + 1]
+        step = min(range(len(allowed)), key=lambda i: abs(allowed[i] - percent))
+        if get_scale(device) == allowed[step]:
+            return True
+        change = _ScaleSet(_header(_SET_SCALE, _ScaleSet, info.header.adapterId, info.header.id),
+                           step + info.minimum)
+        if _user32().DisplayConfigSetDeviceInfo(ctypes.byref(change)):
+            return False
+        return get_scale(device) == allowed[step]
+    except (OSError, AttributeError):
+        return False
+
+
+def automatic_scale(width: int, height: int) -> int:
+    """Scaling that keeps text readable on a tablet with this many pixels."""
+    short = min(width, height)
+    if short < 1200:
+        return 100
+    if short < 1400:
+        return 150
+    return 175 if short < 1800 else 200
 
 
 def extend_desktop() -> bool:

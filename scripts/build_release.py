@@ -1,6 +1,10 @@
-"""Build the self-contained AirBridge release: ``dist/AirBridge/`` plus a zip.
+"""Build the self-contained AirBridge release: ``dist/AirBridge/``, a zip and, with Inno Setup, an installer.
 
-    .venv\\Scripts\\python.exe scripts\\build_release.py [--skip-app]
+    .venv\\Scripts\\python.exe scripts\\build_release.py [--skip-app] [--require-installer]
+
+    dist/AirBridge-<version>-win64.zip      the portable package, also what install.ps1 downloads
+    dist/AirBridge-<version>-setup.exe      only if Inno Setup's ISCC.exe is found
+    dist/SHA256SUMS.txt                     fingerprints of both
 
 Layout of the result (what end users get; no Python or GStreamer install needed):
 
@@ -9,19 +13,23 @@ Layout of the result (what end users get; no Python or GStreamer install needed)
       _internal/               Python + Qt runtime
       runtime/bin/             airbridge-capture.exe + the GStreamer DLLs it needs
       runtime/lib/gstreamer-1.0/   the handful of GStreamer plugins AirBridge uses
-      README.md, LICENSE, THIRD_PARTY_NOTICES.md
+      licenses/                the licence texts of everything bundled
+      README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md, docs/
 
 Needs the developer toolchain (``_toolchain``, see scripts/setup_toolchain.ps1), the
 built helper (native/build.ps1) and ``pip install pyinstaller``.
 """
 from __future__ import annotations
 
+import hashlib
+import importlib.metadata as metadata
 import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -35,6 +43,9 @@ SCANNER = TOOLCHAIN / "libexec" / "gstreamer-1.0" / "gst-plugin-scanner.exe"
 HELPER = ROOT / "native" / "build" / "airbridge-capture.exe"
 DIST = ROOT / "dist"
 APP = DIST / "AirBridge"
+LOCALES = ROOT / "airbridge" / "locales"
+INSTALLER = ROOT / "installer" / "airbridge.iss"
+NOT_SHIPPED = ("BUILD-PLAN.md",)                          # working notes in docs/
 
 # Every GStreamer element AirBridge's pipelines use lives in one of these plugins.
 PLUGIN_NAMES = [
@@ -45,6 +56,13 @@ PLUGIN_NAMES = [
     "libgstvideoparsersbad",    # h264parse / h265parse
     "libgstvideorate",          # videorate
     "libgstvideotestsrc",       # test pattern (diagnostics)
+    "libgstamfcodec",           # AMD: amfh264enc / amfh265enc
+    "libgstqsv",                # Intel: qsvh264enc / qsvh265enc
+    "libgstmediafoundation",    # whatever encoder Windows itself offers
+    "libgstwasapi2",            # the PC's sound
+    "libgstaudioconvert",       # ... as 16-bit stereo
+    "libgstaudioresample",      # ... at 48 kHz
+    "libgstaudiobuffersplit",   # ... in 10 ms pieces
 ]
 
 
@@ -87,6 +105,64 @@ def build_runtime(target: Path) -> None:
     print(f"runtime: {len(libraries)} libraries + {len(plugins)} plugins, {size:.0f} MB")
 
 
+def copy_licenses(target: Path) -> None:
+    """The licence texts: MSYS2's for the DLLs, and those the Python packages bring along."""
+    source = TOOLCHAIN / "share" / "licenses"
+    for name in ("crt", "gcc", "gettext-runtime", "glib2", "libffi", "libiconv", "orc",
+                 "pcre2", "winpthreads", "zlib"):
+        if (source / name).is_dir():
+            shutil.copytree(source / name, target / name, dirs_exist_ok=True)
+    for text in (ROOT / "licenses").glob("*.txt"):         # Qt, GStreamer and others come without the full text
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(text, target / text.name)
+    build_tools = {"altgraph", "packaging", "pefile", "pillow", "pip", "psutil", "pyinstaller",
+                   "pyinstaller-hooks-contrib", "pywin32-ctypes", "setuptools"}
+    for package in metadata.distributions():
+        name = (package.metadata["Name"] or "").lower()
+        if not name or name in build_tools:
+            continue
+        for file in package.files or []:
+            if ".dist-info" in file.parts[0] and re.match(r"(licen[cs]e|copying|notice)", file.name, re.I):
+                path = Path(package.locate_file(file))
+                if path.is_file():
+                    out = target / "python" / name / "-".join(file.parts[1:])
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, out)
+    python_license = Path(sys.base_prefix) / "LICENSE.txt"
+    if python_license.exists():
+        shutil.copy2(python_license, target / "python" / "LICENSE-Python.txt")
+
+
+def find_iscc() -> Optional[Path]:
+    """Inno Setup's compiler, wherever its installer put it."""
+    on_path = shutil.which("ISCC")
+    if on_path:
+        return Path(on_path)
+    folders = [os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"),
+               os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")]
+    for folder in filter(None, folders):
+        for found in sorted(Path(folder).glob("Inno Setup *\\ISCC.exe"), reverse=True):
+            return found
+    return None
+
+
+def build_installer(iscc: Path) -> Path:
+    subprocess.run([str(iscc), "/Qp", f"/DAppVersion={__version__}", f"/DSource={APP}", f"/DOutput={DIST}",
+                    str(INSTALLER)], check=True)
+    return DIST / f"AirBridge-{__version__}-setup.exe"
+
+
+def write_sums(files: List[Path]) -> Path:
+    """SHA256SUMS.txt in the format of sha256sum, so that ``sha256sum -c`` can check it."""
+    lines = []
+    for file in files:
+        with file.open("rb") as stream:
+            lines.append(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {file.name}\n")
+    sums = DIST / "SHA256SUMS.txt"
+    sums.write_text("".join(lines), encoding="ascii", newline="\n")
+    return sums
+
+
 def build_app() -> None:
     command = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
@@ -105,24 +181,31 @@ def build_app() -> None:
         "--exclude-module", "PIL",
         "--exclude-module", "psutil",
         "--exclude-module", "PyInstaller",
-        str(ROOT / "AirBridge.pyw"),
     ]
+    if LOCALES.is_dir():                                  # where airbridge/text.py looks for them
+        command += ["--add-data", f"{LOCALES}{os.pathsep}airbridge/locales"]
+    command.append(str(ROOT / "AirBridge.pyw"))
     subprocess.run(command, check=True, cwd=ROOT)
 
 
 def main() -> None:
     skip_app = "--skip-app" in sys.argv
+    iscc = find_iscc()
+    if iscc is None and "--require-installer" in sys.argv:
+        raise SystemExit("Inno Setup (ISCC.exe) was not found")
     if not skip_app:
         shutil.rmtree(APP, ignore_errors=True)
         build_app()
     runtime = APP / "runtime"
     shutil.rmtree(runtime, ignore_errors=True)
     build_runtime(runtime)
-    for name in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+    for name in ("README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
         if (ROOT / name).exists():
             shutil.copy2(ROOT / name, APP / name)
     shutil.rmtree(APP / "docs", ignore_errors=True)        # what README.md links to
-    shutil.copytree(ROOT / "docs", APP / "docs")
+    shutil.copytree(ROOT / "docs", APP / "docs", ignore=shutil.ignore_patterns(*NOT_SHIPPED))
+    shutil.rmtree(APP / "licenses", ignore_errors=True)
+    copy_licenses(APP / "licenses")
     base = DIST / f"AirBridge-{__version__}-win64"        # note: Path.with_suffix would eat ".0-win64"
     zip_path = Path(str(base) + ".zip")
     zip_path.unlink(missing_ok=True)
@@ -130,6 +213,13 @@ def main() -> None:
     total = sum(f.stat().st_size for f in APP.rglob("*") if f.is_file()) / 1e6
     print(f"built {APP}  ({total:.0f} MB unpacked)")
     print(f"built {zip_path}  ({zip_path.stat().st_size / 1e6:.0f} MB)")
+    files = [zip_path]
+    if iscc is None:
+        print("no installer: Inno Setup was not found")
+    else:
+        files.append(build_installer(iscc))
+        print(f"built {files[-1]}  ({files[-1].stat().st_size / 1e6:.0f} MB)")
+    print(f"wrote {write_sums(files)}")
 
 
 if __name__ == "__main__":

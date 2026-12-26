@@ -1,4 +1,4 @@
-"""AirBridge - low-latency AirPlay screen sender for Windows (mirror or extend to an Apple TV)."""
+"""AirBridge - shows this PC's screen on iPads and Apple TVs, or uses them as extra screens."""
 
-__version__ = "1.1.0"
+__version__ = "2.2.0"
 APP_NAME = "AirBridge"

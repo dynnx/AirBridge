@@ -1,0 +1,26 @@
+name: Idea
+description: Something AirBridge could do, or do better
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [roadmap](https://github.com/dynnx/AirBridge/blob/main/docs/ROADMAP.md) lists what is planned and what is left out on purpose.
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do?
+      description: The situation is more useful than a solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Can you help?
+      options:
+        - label: I can test it
+        - label: I can write it

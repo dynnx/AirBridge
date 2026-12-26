@@ -7,160 +7,28 @@ import logging
 import logging.handlers
 import os
 import sys
-import winreg
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-from PySide6.QtGui import QAction, QCursor, QGuiApplication
+from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from airbridge import __version__, sunshine
 from airbridge import settings as settings_mod
-from airbridge.app import theme
-from airbridge.app.window import MainWindow
+from airbridge.app import autostart, theme
+from airbridge.app.actions import foreground_window, hooks, run_hotkey
+from airbridge.app.tray import Tray
+from airbridge.app.workers import Job
 from airbridge.paths import APP_DIR, PROJECT_ROOT, ensure_app_dir
+from airbridge.text import set_language, tr
 from airbridge.winperf import disable_power_throttling
 
 SERVER_NAME = os.environ.get("AIRBRIDGE_INSTANCE", "AirBridge-single-instance")
-RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_VALUE = "AirBridge"
+FIRST_UPDATE_CHECK_MS = 15_000           # not while the first pictures are starting
+UPDATE_EVERY_MS = 24 * 3600 * 1000
 
 log = logging.getLogger("airbridge")
-
-
-# --------------------------------------------------------------------------- start with Windows
-def _launch_command() -> str:
-    if getattr(sys, "frozen", False):                  # installed build: the app's own .exe
-        return f'"{sys.executable}" --tray'
-    pythonw = Path(sys.executable).with_name("pythonw.exe")
-    if not pythonw.exists():
-        pythonw = Path(sys.executable)
-    return f'"{pythonw}" "{PROJECT_ROOT / "AirBridge.pyw"}" --tray'
-
-
-def autostart_enabled() -> bool:
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            winreg.QueryValueEx(key, RUN_VALUE)
-            return True
-    except OSError:
-        return False
-
-
-def set_autostart(enabled: bool) -> None:
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-        if enabled:
-            winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, _launch_command())
-        else:
-            try:
-                winreg.DeleteValue(key, RUN_VALUE)
-            except OSError:
-                pass
-
-
-# --------------------------------------------------------------------------- tray
-class Tray:
-    def __init__(self, app: QApplication, window: MainWindow) -> None:
-        self.app = app
-        self.window = window
-        self._icons = {state: theme.make_icon(state) for state in ("idle", "busy", "streaming", "error")}
-        self.tray = QSystemTrayIcon(self._icons["idle"], app)
-        self.tray.setToolTip("AirBridge")
-
-        self.menu = QMenu()
-        self.mirror_action = QAction("Mirror my screen", self.menu)
-        self.mirror_action.triggered.connect(lambda: self.window.start("mirror"))
-        self.extend_action = QAction("Extend my desktop", self.menu)
-        self.extend_action.triggered.connect(lambda: self.window.start("extend"))
-        self.stop_action = QAction("Stop", self.menu)
-        self.stop_action.triggered.connect(self.window.stop)
-        self.open_action = QAction("Open AirBridge", self.menu)
-        self.open_action.triggered.connect(self.show_window)
-        self.autostart_action = QAction("Start with Windows", self.menu)
-        self.autostart_action.setCheckable(True)
-        self.autostart_action.triggered.connect(self._toggle_autostart)
-        self.quit_action = QAction("Quit", self.menu)
-        self.quit_action.triggered.connect(self.quit)
-        self.menu.addAction(self.mirror_action)
-        self.menu.addAction(self.extend_action)
-        self.menu.addAction(self.stop_action)
-        self.menu.addSeparator()
-        self.menu.addAction(self.open_action)
-        self.menu.addAction(self.autostart_action)
-        self.menu.addSeparator()
-        self.menu.addAction(self.quit_action)
-        self.menu.aboutToShow.connect(self._refresh_menu)
-        self.tray.setContextMenu(self.menu)
-        self.tray.activated.connect(self._activated)
-
-        window.state_changed.connect(self._state_changed)
-        window.hidden_to_tray.connect(self._hidden)
-        self._state = "idle"
-        self.tray.show()
-
-    def _refresh_menu(self) -> None:
-        receiver = self.window.current_receiver()
-        target = f" to {receiver.name}" if receiver else ""
-        active = self.window.manager.active
-        moonlight = self.window.extend_uses_moonlight()
-        self.mirror_action.setText(f"Mirror my screen{target}")
-        self.extend_action.setText("Extend my desktop with Moonlight" if moonlight
-                                   else f"Extend my desktop{target}")
-        self.mirror_action.setEnabled(not active and receiver is not None)
-        self.extend_action.setEnabled(not active and (moonlight or receiver is not None))
-        self.stop_action.setEnabled(active)
-        self.autostart_action.setChecked(autostart_enabled())
-
-    def _toggle_autostart(self, checked: bool) -> None:
-        try:
-            set_autostart(checked)
-        except OSError:
-            log.exception("could not change the start-with-Windows setting")
-
-    def _activated(self, reason) -> None:
-        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            if self.window.isVisible() and not self.window.isMinimized():
-                self.window.hide()
-            else:
-                self.show_window()
-
-    def _state_changed(self, state: str) -> None:
-        self._state = state
-        self.tray.setIcon(self._icons.get(state, self._icons["idle"]))
-        name = self.window.target_name() or "your TV"
-        self.tray.setToolTip({
-            "streaming": f"AirBridge — live on {name}",
-            "busy": "AirBridge — working…",
-            "error": "AirBridge — stopped (see window)",
-        }.get(state, "AirBridge"))
-        self.window.setWindowIcon(self._icons.get(state, self._icons["idle"]))
-
-    def _hidden(self) -> None:
-        if not self.window.app.tray_hint_shown:
-            self.window.app.tray_hint_shown = True
-            settings_mod.save(self.window.app)
-            self.tray.showMessage("AirBridge is still running",
-                                  "Click the tray icon to open it again.",
-                                  self._icons["idle"], 4000)
-
-    def show_window(self) -> None:
-        window = self.window
-        window.refresh_monitors()
-        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-        area = screen.availableGeometry()
-        size = window.sizeHint()
-        x = area.right() - size.width() - 18
-        y = area.bottom() - size.height() - 48
-        window.move(max(area.left() + 8, x), max(area.top() + 8, y))
-        window.showNormal()
-        window.raise_()
-        window.activateWindow()
-
-    def quit(self) -> None:
-        self.window.prepare_quit()
-        self.tray.hide()
-        self.app.quit()
 
 
 # --------------------------------------------------------------------------- startup
@@ -230,9 +98,9 @@ def _close_process(pid: int, timeout_ms: int = 5000) -> bool:
 
 def _ask_restart() -> bool:
     answer = QMessageBox.question(
-        None, "AirBridge was updated",
-        "The AirBridge that is running is an older version.\n\nRestart it now to use the new one? "
-        "If it is showing something on the TV, that will stop.",
+        None, tr("AirBridge was updated"),
+        tr("The AirBridge that is running is an older version.") + "\n\n"
+        + tr("Restart it now to use the new one? Anything it is showing on a device will stop."),
         QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
     return answer == QMessageBox.Yes
 
@@ -249,11 +117,184 @@ def _leave_it_to_the_running_copy(ask_restart: Callable[[], bool] = _ask_restart
     return not _close_process(pid)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    argv = list(sys.argv if argv is None else argv)
-    if sunshine.APPLY_FLAG in argv:                    # the administrator step of sunshine.point_at
+class Bridge(QObject):
+    """Carries callbacks from worker threads onto the UI thread."""
+
+    changed = Signal()
+    message = Signal(str)
+    hotkey = Signal(str, int)            # action, the window that was in front
+
+
+class Running:
+    """The app while it runs: the devices, the window, the tray icon and the shortcuts."""
+
+    def __init__(self, app: QApplication, settings, manager=None) -> None:
+        from airbridge.app.window import MainWindow
+
+        self.app = app
+        self.settings = settings
+        self.restart_wanted = False
+        self._closed = False
+        self._update_dialog = None
+        self._update_job = None
+        self.bridge = Bridge()
+        if manager is None:
+            from airbridge.sessions import DeviceManager
+
+            manager = DeviceManager(settings, self.bridge.changed.emit, self.bridge.message.emit)
+        self.manager = manager
+        self.window = MainWindow(manager, settings)
+        self.tray = Tray(app, self.window, manager, self.quit)
+
+        # many changes at once (statistics of several devices) become one redraw
+        self._redraw = QTimer()
+        self._redraw.setSingleShot(True)
+        self._redraw.setInterval(60)
+        self._redraw.timeout.connect(self._refresh)
+        self.bridge.changed.connect(self._changed)
+        self.bridge.message.connect(self._message)
+        self.bridge.hotkey.connect(self._hotkey)
+        self.hotkeys = None
+        self._update_timer = QTimer()
+        self._update_timer.setInterval(UPDATE_EVERY_MS)
+        self._update_timer.timeout.connect(self.look_for_update)
+        hooks.set_hotkeys = self.set_hotkeys
+        hooks.quit = self.quit
+        hooks.restart = self.restart
+        hooks.update_found = self._update_found
+        app.aboutToQuit.connect(self.close)
+        # Windows shuts down: the window must not answer "I only hide"
+        app.commitDataRequest.connect(lambda _session: self.window.prepare_quit(), Qt.DirectConnection)
+
+    # ------------------------------------------------------------------ start and end
+    def start(self, show: bool) -> None:
+        self.set_hotkeys(dict(self.settings.hotkeys))
+        self.manager.start_services()
+        if show:
+            self.tray.show_window()
+            if not self.settings.first_run_done:
+                QTimer.singleShot(250, self.first_run)
+        QTimer.singleShot(FIRST_UPDATE_CHECK_MS, self.look_for_update)
+        self._update_timer.start()
+
+    def first_run(self) -> None:
+        from airbridge.app.dialogs import FirstRun
+
+        FirstRun(self.manager, self.window).exec()
+
+    def quit(self) -> None:
+        self.close()
+        self.app.quit()
+
+    def restart(self) -> None:
+        self.restart_wanted = True
+        self.quit()
+
+    def close(self) -> None:
+        """End everything once, whichever way the app is told to go (menu, update, Windows shutting down)."""
+        if self._closed:
+            return
+        self._closed = True
+        self._update_timer.stop()
+        self._redraw.stop()
+        self.tray.tray.hide()
+        self.window.prepare_quit()
+        self.window.hide()
+        if self.hotkeys is not None:
+            self.hotkeys.close()
+        try:
+            self.manager.shutdown()                    # unplugs the extra screens
+        except Exception:  # noqa: BLE001
+            log.exception("AirBridge did not close cleanly")
+        log.info("AirBridge closed")
+
+    # ------------------------------------------------------------------ changes
+    def _changed(self) -> None:
+        if not self._closed and not self._redraw.isActive():
+            self._redraw.start()
+
+    def _refresh(self) -> None:
+        self.window.refresh()
+        self.tray.refresh()
+
+    def _message(self, text: str) -> None:
+        log.info("message: %s", text)
+        if self.tray.window_in_view():
+            self.window.show_message(text)
+        else:
+            self.tray.notify("AirBridge", text)
+
+    # ------------------------------------------------------------------ shortcuts
+    def set_hotkeys(self, wanted) -> list:
+        """Register the shortcuts; returns those another program already uses."""
+        if self.hotkeys is None:
+            if not any(wanted.values()):
+                return []
+            from airbridge.hotkeys import Hotkeys
+
+            self.hotkeys = Hotkeys(lambda action: self.bridge.hotkey.emit(action, foreground_window()))
+        return list(self.hotkeys.set({action: keys for action, keys in wanted.items() if keys}))
+
+    def _hotkey(self, action: str, window: int) -> None:
+        try:
+            text = run_hotkey(self.manager, action, window, self.settings.last_device)
+        except Exception:  # noqa: BLE001
+            log.exception("the shortcut %s failed", action)
+            return
+        if text:
+            self.tray.notify("AirBridge", text, always=True)
+
+    # ------------------------------------------------------------------ updates
+    def look_for_update(self) -> None:
+        if self._closed or not self.settings.check_updates or self._update_job is not None:
+            return
+        from airbridge import updater
+
+        job = Job(updater.check, self.app)
+        job.done.connect(lambda update: self._update_found(update) if update else None)
+        job.finished.connect(self._update_checked)
+        self._update_job = job
+        job.start()
+
+    def _update_checked(self) -> None:
+        self._update_job = None
+
+    def _update_found(self, update) -> None:
+        self.tray.offer_update(update, lambda: self.show_update(update))
+
+    def show_update(self, update) -> None:
+        from airbridge.app.dialogs import UpdateDialog
+
+        if self._update_dialog is not None:
+            self._update_dialog.raise_()
+            return
+        self.tray.show_window()
+        self._update_dialog = UpdateDialog(update, self.window)
+        try:
+            self._update_dialog.exec()
+        finally:
+            self._update_dialog = None
+
+
+def _restart_command() -> Tuple[str, List[str]]:
+    if getattr(sys, "frozen", False):
+        return sys.executable, []
+    return sys.executable, [str(PROJECT_ROOT / "AirBridge.pyw")]
+
+
+def _elevated_step(argv: List[str]) -> Optional[int]:
+    """The small jobs AirBridge starts itself for with administrator rights."""
+    if sunshine.APPLY_FLAG in argv:                    # sunshine.point_at
         rest = argv[argv.index(sunshine.APPLY_FLAG) + 1:]
         return sunshine.apply_output(rest[0] if rest else "")
+    return None
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    argv = list(sys.argv if argv is None else argv)
+    code = _elevated_step(argv)
+    if code is not None:
+        return code
     _setup_logging()
     disable_power_throttling()
     if "--selftest" in argv or "--selftest-offline" in argv:
@@ -267,8 +308,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     app = QApplication(argv)
     app.setApplicationName("AirBridge")
+    app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)
-    theme.configure(app)
+    settings = settings_mod.load()
+    set_language(settings.language)
+    theme.configure(app, settings.theme)
 
     if _leave_it_to_the_running_copy():
         return 0
@@ -276,8 +320,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     server = QLocalServer()
     server.listen(SERVER_NAME)
 
-    window = MainWindow()
-    tray = Tray(app, window)
+    running = Running(app, settings)
 
     def on_connection() -> None:
         connection = server.nextPendingConnection()
@@ -286,15 +329,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             connection.flush()
             connection.disconnected.connect(connection.deleteLater)
             connection.disconnectFromServer()          # once the stamp has been sent
-        tray.show_window()
+        running.tray.show_window()
 
     server.newConnection.connect(on_connection)
-    app.aboutToQuit.connect(window.prepare_quit)
-
-    if "--tray" not in argv or not QSystemTrayIcon.isSystemTrayAvailable():
-        tray.show_window()
-    log.info("AirBridge started")
-    return app.exec()
+    running.start(show=autostart.TRAY_FLAG not in argv or not QSystemTrayIcon.isSystemTrayAvailable())
+    log.info("AirBridge %s started", __version__)
+    code = app.exec()
+    running.close()                                    # normally done already, by aboutToQuit
+    server.close()
+    if running.restart_wanted:
+        QProcess.startDetached(*_restart_command())
+    return code
 
 
 if __name__ == "__main__":

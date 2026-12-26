@@ -1,0 +1,70 @@
+"""The files around the code: links, workflows, scripts and version numbers.  No network."""
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import build_release  # noqa: E402
+from airbridge import __version__  # noqa: E402
+
+PAGES = [*ROOT.glob("*.md"), *(p for p in (ROOT / "docs").glob("*.md") if p.name not in build_release.NOT_SHIPPED)]
+
+
+def anchors(page: Path) -> set:
+    """The #names GitHub gives to a page's headings."""
+    found = set()
+    for heading in re.findall(r"^#+ +(.+?)\s*$", page.read_text("utf-8"), re.M):
+        text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading).lower()
+        found.add(re.sub(r"[^\w\- ]", "", text).replace(" ", "-"))
+    return found
+
+
+class Links(unittest.TestCase):
+    def test_links_lead_somewhere(self):
+        for page in PAGES:
+            text = re.sub(r"```.*?```", "", page.read_text("utf-8"), flags=re.S)
+            targets = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'<img src="([^"]+)"', text)
+            for target in targets:
+                if re.match(r"[a-z]+:", target):
+                    continue
+                with self.subTest(page=page.name, link=target):
+                    name, _, anchor = target.partition("#")
+                    file = (page.parent / name) if name else page
+                    self.assertTrue(file.exists(), f"{target} does not exist")
+                    if anchor and file.suffix == ".md":
+                        self.assertIn(anchor, anchors(file))
+
+
+class Release(unittest.TestCase):
+    def test_changelog_has_this_version(self):
+        self.assertRegex((ROOT / "CHANGELOG.md").read_text("utf-8"), rf"(?m)^## {re.escape(__version__)}\b")
+
+    def test_no_private_paths(self):
+        for page in PAGES:
+            self.assertNotRegex(page.read_text("utf-8"), r"(?i)[a-z]:[\\/]+users[\\/]+\w", page.name)
+
+    def test_sums_are_in_sha256sum_format(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(build_release, "DIST", Path(folder)):
+            file = Path(folder) / "a.zip"
+            file.write_bytes(b"abc")
+            sums = build_release.write_sums([file]).read_bytes()
+        self.assertEqual(sums, b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a.zip\n")
+
+    def test_powershell_scripts_parse(self):
+        names = ["install.ps1", "uninstall.ps1", *(f"scripts/{p.name}" for p in (ROOT / "scripts").glob("*.ps1")),
+                 "native/build.ps1"]
+        command = ("$bad = 0; foreach ($f in '" + "','".join(names) + "') { $e = $null; "
+                   "[void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e); "
+                   "$e | ForEach-Object { $bad = 1; \"${f}: $_\" } }; exit $bad")
+        done = subprocess.run(["powershell", "-NoProfile", "-Command", command], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -13,6 +13,7 @@
 # Optional, set before running:
 #   $env:AIRBRIDGE_INSTALL_DIR = 'D:\Apps\AirBridge'   install somewhere else
 #   $env:AIRBRIDGE_NO_LAUNCH   = '1'                   no shortcuts, do not start the app
+#   $env:AIRBRIDGE_BETA        = '1'                   also accept a pre-release, if that is newer
 
 & {
     $ErrorActionPreference = 'Stop'
@@ -22,7 +23,7 @@
     $installDir = [IO.Path]::GetFullPath($installDir)
 
     Write-Host ''
-    Write-Host '  AirBridge - mirror or extend this PC to an Apple TV' -ForegroundColor Cyan
+    Write-Host '  AirBridge - show this PC''s screen on an iPad or Apple TV' -ForegroundColor Cyan
     Write-Host ''
 
     if ([Environment]::OSVersion.Version.Major -lt 10 -or -not [Environment]::Is64BitOperatingSystem) {
@@ -30,7 +31,10 @@
     }
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'AirBridge-Installer' }
+    $newest = if ($env:AIRBRIDGE_BETA -eq '1') { 'releases?per_page=1' } else { 'releases/latest' }
+    $release = Invoke-RestMethod "https://api.github.com/repos/$repo/$newest" -Headers @{ 'User-Agent' = 'AirBridge-Installer' }
+    $release = $release | Select-Object -First 1
+    if (-not $release) { throw 'No release was found.' }
     $asset = $release.assets | Where-Object { $_.name -like 'AirBridge-*-win64.zip' } | Select-Object -First 1
     if (-not $asset) { throw "No Windows package found in release $($release.tag_name)." }
 
@@ -43,10 +47,18 @@
 
         if ($asset.digest -like 'sha256:*') {
             $expected = $asset.digest.Substring(7)
-            $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-            if ($actual -ne $expected) { throw 'The download failed its checksum - nothing was installed.' }
-            Write-Host '  Checksum verified.'
+        } else {
+            # GitHub gave no fingerprint: use the list that belongs to the release
+            $sums = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
+            if (-not $sums) { throw 'The release has no checksum - nothing was installed.' }
+            $list = Join-Path $work 'SHA256SUMS.txt'
+            Invoke-WebRequest $sums.browser_download_url -OutFile $list -UseBasicParsing
+            $line = Get-Content -LiteralPath $list | Where-Object { $_ -match ('\s\*?' + [regex]::Escape($asset.name) + '$') } | Select-Object -First 1
+            $expected = ([string]$line -split '\s+')[0]
         }
+        $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+        if ($actual -ne $expected) { throw 'The download failed its checksum - nothing was installed.' }
+        Write-Host '  Checksum verified.'
 
         Write-Host '  Unpacking...'
         $tar = Join-Path $env:SystemRoot 'System32\tar.exe'               # much faster than Expand-Archive
@@ -67,10 +79,14 @@
             $isAirBridge = Test-Path -LiteralPath (Join-Path $installDir 'AirBridge.exe')
             $isEmpty = -not (Get-ChildItem -LiteralPath $installDir -Force | Select-Object -First 1)
             if (-not ($isAirBridge -or $isEmpty)) { throw "$installDir exists and is not an AirBridge installation - choose another folder." }
-            Remove-Item -LiteralPath $installDir -Recurse -Force
+            # Everything goes except what is not part of the package: portable settings, and the
+            # uninstaller of an AirBridge that was installed with the setup program.
+            Get-ChildItem -LiteralPath $installDir -Force |
+                Where-Object { $_.Name -ne 'data' -and $_.Name -notlike 'unins*' } |
+                Remove-Item -Recurse -Force
         }
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $installDir) | Out-Null
-        Move-Item -LiteralPath $unpacked -Destination $installDir
+        New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+        Get-ChildItem -LiteralPath $unpacked -Force | Copy-Item -Destination $installDir -Recurse -Force
     } finally {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -82,7 +98,7 @@
             $link = $shell.CreateShortcut((Join-Path $folder 'AirBridge.lnk'))
             $link.TargetPath = $exe
             $link.WorkingDirectory = $installDir
-            $link.Description = 'AirBridge - mirror or extend this PC to an Apple TV'
+            $link.Description = 'AirBridge - show this PC''s screen on an iPad or Apple TV'
             $link.Save()
         }
     }

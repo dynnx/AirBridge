@@ -1,29 +1,28 @@
 # AirBridge
 
-**Mirror your Windows screen to an Apple TV — or use the TV as an extra wireless monitor — with
-the shortest delay the hardware allows.**
-
-AirBridge is a small tray app for Windows that speaks AirPlay 2 screen mirroring. It grabs the
-desktop on the GPU, encodes it with the graphics card's hardware encoder and sends it straight to
-the TV: about **1.3 ms** from grabbing a frame to having it encrypted and on its way, at a steady
-**60 fps**. The TV is asked to show each frame 75 ms after it was captured — or 40 ms, if your
-network is up to it.
+**Use your iPads and Apple TVs as extra screens for your Windows PC, or show them what is on it.**
 
 <p align="center">
-  <img src="docs/mirror-live.png" width="330" alt="AirBridge mirroring a desktop to an Apple TV">
-  &nbsp;&nbsp;
-  <img src="docs/extend-live.png" width="330" alt="AirBridge using the TV as an extra display">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/screens-light.png">
+    <img src="docs/screens.png" width="760" alt="The AirBridge window: devices on the left, the desk with every screen in the middle">
+  </picture>
 </p>
 
-- **Mirror** – the TV shows what your monitor shows.
-- **Extend** – the TV becomes a second screen you can drag windows onto, over AirPlay or, with
-  even less delay, [over Moonlight](#even-less-delay-extend-over-moonlight).
-- **Fast** – GPU capture → GPU scale → hardware H.264, nothing queued anywhere, 1 ms pacing.
-- **Adaptive** – if the network falls behind, the bitrate drops within a second and recovers later.
-- **Out of the way** – lives in the system tray; pairing is remembered; optional start with Windows.
-- **Open** – MIT licensed, no Apple code, no FairPlay.
+- **Several devices at once.** Each one gets an extra screen, the same picture as your PC, or just one window.
+- **Cable or Wi-Fi.** Open the app on the iPad and it connects by itself.
+- **More than a screen.** Touch, Apple Pencil with pressure, the iPad's keyboard and trackpad, and the PC's sound.
+- **Quick.** Capture and encoding stay on the graphics card; nothing waits in a queue.
+- **In your language.** English, German, Spanish and French. No native speaker has checked the translations yet; corrections are welcome.
+- **Private.** No account, no cloud, no tracking. Free and open source.
+
+> [!NOTE]
+> AirBridge is young. It has been used on one PC with an NVIDIA card, one iPad and one Apple TV. See
+> [what is not tested yet](#limits), and please [tell us how it runs on yours](https://github.com/dynnx/AirBridge/issues/new?template=works.yml).
 
 ## Install
+
+### Windows
 
 Open **PowerShell** and paste:
 
@@ -31,23 +30,16 @@ Open **PowerShell** and paste:
 irm https://raw.githubusercontent.com/dynnx/AirBridge/main/install.ps1 | iex
 ```
 
-That downloads the latest release (≈60 MB), checks its SHA-256, unpacks it to
-`%LOCALAPPDATA%\Programs\AirBridge`, adds Desktop and Start-menu shortcuts and starts the app.
-It needs no administrator rights, and nothing else has to be installed — Python and GStreamer
-are bundled. [The script](install.ps1) is about a hundred lines; read it first if you like.
+[The script](install.ps1) downloads the latest release (about 60 MB), checks it, installs it for your user and starts it.
+It needs no administrator rights. Run it again to update; your settings and paired devices stay.
 
 <details>
-<summary>Firewall question, manual install, uninstall</summary>
+<summary>Without PowerShell, uninstall</summary>
 
-**Firewall.** The first time AirBridge looks for TVs, Windows may ask whether it may use the
-network. Either answer is fine: with an Apple TV 4K everything AirBridge does is outgoing. Only
-older receivers, which ask the PC for the time, need to get through; AirBridge notices that and
-offers an **Allow** button.
-
-**Manual install.** Download `AirBridge-…-win64.zip` from
-[Releases](https://github.com/dynnx/AirBridge/releases), unpack it anywhere and run
-`AirBridge.exe`. The app is not code-signed, so SmartScreen may show "Windows protected your PC"
-the first time: *More info → Run anyway*.
+**By hand.** Download `AirBridge-2.2.0-win64.zip` from [Releases](https://github.com/dynnx/AirBridge/releases), unpack it anywhere
+and run `AirBridge.exe`. The files are not signed, so Windows may say *Windows protected your PC*: choose *More info → Run anyway*.
+To check the download first, compare `Get-FileHash <file>` with `SHA256SUMS.txt`. With an empty folder named `data` next to
+`AirBridge.exe`, the settings stay in that folder too.
 
 **Uninstall.**
 
@@ -55,185 +47,150 @@ the first time: *More info → Run anyway*.
 irm https://raw.githubusercontent.com/dynnx/AirBridge/main/uninstall.ps1 | iex
 ```
 
+This also deletes your settings; `$env:AIRBRIDGE_KEEP_DATA = '1'` keeps them. The display driver for extra
+screens is listed separately in Windows as *Parsec Virtual Display Driver*.
+
 </details>
 
-### Requirements
+### iPad
+
+The app is not in the App Store. Download `AirBridge-2.3.2-unsigned.ipa` from [Releases](https://github.com/dynnx/AirBridge/releases)
+and install it with AltStore, SideStore or Sideloadly, which sign it with your own Apple ID:
+**[step-by-step guide](docs/IPAD-INSTALL.md)**. With a free Apple ID you have to refresh it every 7 days; that is Apple's rule.
+
+It is an iPad app. It does not install on an iPhone.
+
+No app? An iPad can also [open the picture in Safari](#cable-wi-fi-apple-tv-or-safari).
+
+### Apple TV
+
+Nothing to install.
+
+## First connection
+
+1. Start AirBridge on the PC. It checks the PC and offers to install what is missing, such as the display
+   driver for extra screens.
+2. Open AirBridge on the iPad.
+   - **With a cable:** plug it in, tap *Trust*, then *Pair* in the app. (The PC needs *Apple Devices* from the Microsoft Store.)
+   - **Over Wi-Fi:** choose *Add a device* on the PC, then the iPad, and type the six digits it shows. Once is enough.
+3. Choose what to show, *Same as PC*, *Extra screen* or *One window*, and press **Connect**.
+4. Drag the screens on the desk to where they really stand, so the mouse crosses over in the right place.
+
+For an **Apple TV**, choose *Add a device*, pick the TV and type the code it shows, or its AirPlay password if it has one.
+
+Next time, opening the iPad app is enough. AirBridge keeps running in the tray, near the clock.
+
+<p align="center">
+  <img src="docs/pairing.png" width="330" alt="Typing the iPad's six digits on the PC">
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/ipad-pcs-light.png">
+    <img src="docs/ipad-pcs.png" width="400" alt="The iPad app: a list of your PCs, connected by cable or Wi-Fi">
+  </picture>
+</p>
+
+<sub>The pictures show the real apps with example devices.</sub>
+
+## What you need
 
 | | |
 |---|---|
 | **PC** | Windows 10 or 11, 64-bit |
-| **Graphics** | An NVIDIA card with a current driver (AirBridge uses its NVENC encoder). AMD and Intel encoders are not wired up yet. |
-| **Receiver** | Apple TV 4K on the same network. Developed against tvOS 27; other AirPlay 2 receivers are listed but untested. |
-| **Extend mode** | A virtual display driver — AirBridge offers to install the free, signed [Parsec Virtual Display Driver](https://github.com/nomi-san/parsec-vdd) when you first choose Extend. |
-| **Extend over Moonlight** | Optional: [Sunshine](https://github.com/LizardByte/Sunshine) on the PC and the free [Moonlight](https://moonlight-stream.org/) app on the TV. |
+| **Graphics** | NVIDIA, AMD or Intel with a current driver. Without a usable one, AirBridge uses Windows' own encoder, which can be slower. |
+| **iPad** | iPadOS 16 or newer |
+| **Apple TV** | Apple TV 4K on the same network. Other AirPlay 2 receivers may work but are untested. |
+| **Extra screens** | The free, signed [Parsec Virtual Display Driver](https://github.com/nomi-san/parsec-vdd). AirBridge offers to install it; that step needs an administrator. |
+| **Cable** | *Apple Devices* from the Microsoft Store, or iTunes |
 
-So far AirBridge has been run on one PC (Windows 11, GeForce card) with one Apple TV 4K. Reports
-from other setups are welcome.
+## Cable, Wi-Fi, Apple TV or Safari?
 
-## Using it
+| | iPad app, cable | iPad app, Wi-Fi | Apple TV | Safari page |
+|---|---|---|---|---|
+| **Best for** | drawing, games, no Wi-Fi | everyday use | films, presentations | borrowed devices |
+| **Delay** | lowest | low, depends on the Wi-Fi | fixed 40, 75 or 150 ms | highest |
+| **Set up once** | tap *Trust* and *Pair* | type six digits | type the TV's code | turn it on, then scan a code each time |
+| **Touch, Pencil, keyboard** | yes | yes | no | no |
+| **Sound** | yes | yes | no | no |
+| **Encrypted** | stays in the cable | yes | yes | only on its https page |
 
-AirBridge sits in the system tray, near the clock. **Click the icon** to open the window;
-right-click it for quick actions. Closing the window keeps it running.
+If the cable is plugged in, it is used; unplug it and the picture moves to Wi-Fi.
+The Safari page is off until you allow it in *Settings*. [More about it](docs/SAFARI.md).
 
-1. **Pick your TV.** It is found automatically (*Add by IP…* if it is not listed).
-2. **Pair, once.** Type the 4-digit code the TV shows. If the TV has *Settings → AirPlay and
-   HomeKit → Require Password* switched on it shows no code — enter that password instead.
-   Pairing is remembered; the password is stored encrypted with Windows DPAPI.
-3. **Choose a mode and press Start.**
-   - *Mirror screen* shows your monitor on the TV.
-   - *Extend desktop* adds the TV as another screen. It starts out empty — drag a window across,
-     or move the mouse over the edge AirBridge tells you about. Arrange it under
-     *Windows Settings → System → Display*.
-4. **Picture** (optional): 720p / 1080p, 30 / 60 fps, TV delay, encoder preset, bitrate. On
-   Ethernet or good Wi-Fi, *1080p · 60 fps · 20 Mbit/s · Fastest* is the sweet spot. Try
-   *TV delay: Lowest* for mouse work and games, *Smoothest* for video on busy Wi-Fi.
+## Touch, Pencil, keyboard and sound
 
-<p align="center">
-  <img src="docs/mirror-ready.png" width="300" alt="Ready to mirror">
-  &nbsp;&nbsp;
-  <img src="docs/picture-settings.png" width="300" alt="Picture settings">
-</p>
-
-While live, the window shows frames per second, the real bitrate and the *encode delay* — the
-time from grabbing a frame to handing its encrypted bytes to the network.
-
-## Even less delay: Extend over Moonlight
-
-AirPlay makes the TV hold every frame until a set moment. [Moonlight](https://moonlight-stream.org/),
-a free game-streaming app that also runs on Apple TV, shows each frame as soon as it is decoded.
-Its PC half is [Sunshine](https://github.com/LizardByte/Sunshine). On its own it sends your *main*
-screen; AirBridge adds the missing piece, an extra screen for it to send.
-
-<p align="center">
-  <img src="docs/extend-moonlight.png" width="300" alt="Extending the desktop over Moonlight">
-</p>
-
-1. Install Sunshine on the PC and Moonlight on the TV, and pair them (Moonlight shows a PIN, you
-   type it on Sunshine's page at `https://localhost:47990`).
-2. In AirBridge choose *Extend desktop* → *Send with: Moonlight* and press **Start**. The first
-   time, AirBridge sets one option in Sunshine, *Display Id*, and restarts it; Windows
-   asks for permission.
-3. On the TV, open Moonlight, pick the PC and choose **Desktop**.
-
-Good to know:
-
-- Press Start *before* connecting. A device that is already connected keeps your main screen.
-- While AirBridge's extra screen is off, Moonlight shows the main screen as it always did.
-- Moonlight moves the PC's sound to the TV. *Play Audio on Host PC* in its settings keeps it here.
-- Resolution, bitrate and frame pacing are set in Moonlight; pick the same resolution in both.
-- To undo the setting, clear *Display Id* on Sunshine's *Audio/Video* page.
-
-## Speed
-
-Measured at 1080p60 on a desktop PC with a current NVIDIA card:
-
-| Stage | Time |
-|---|---|
-| Desktop grab → GPU scale → NVENC H.264 → bytes in the app | ≈ 1.2 ms |
-| Encrypt + hand to the network | ≈ 0.1 ms |
-| Frame pacing | 60 fps |
-
-Frames never leave the GPU between the desktop and the encoder, and nothing is queued in the app.
-
-What you see on the TV is a deliberate, constant delay on top: every frame carries the moment it
-is due, 40, 75 or 150 ms after it was captured (*Picture → TV delay*). That window has to cover
-the network hop and the TV's decoding; a frame that misses it is a stutter. So use Ethernet (or
-5 GHz Wi-Fi) for both the PC and the Apple TV if you can, and then the lowest setting. Some TVs
-add their own picture processing — *game mode* turns that off. A few things that turned out to
-matter are written down in [docs/PROTOCOL.md](docs/PROTOCOL.md#5-latency-notes).
+- **Touch and Pencil** are off until you allow them for that iPad on the PC. Fingers then work as Windows touch and the
+  Pencil as a Windows pen with pressure and tilt.
+- **Keyboards and trackpads** connected to the iPad control the PC under the same permission. The iPad app also has an on-screen keyboard.
+- **Tap the top of the screen**, or anywhere with three fingers, for the bar with touch, keyboard, sound and disconnect.
+- **Sound** plays the PC's sound on the iPad as well.
+- Windows does not let programs like AirBridge control windows that run **as administrator**, or its permission prompts.
 
 ## If something does not work
 
-| Symptom | What to do |
+Open **Check my setup** first. It tests graphics, driver, network, firewall and cable, and says what to do.
+
+| What you see | What helps |
 |---|---|
-| TV not in the list | Same network? Press ⟳, or *Add by IP…* (Apple TV: *Settings → Network*). |
-| "Code or password was not accepted" | Re-check the code (leading zeros count). No code on the TV → it wants the AirPlay password. |
-| "This Apple TV requires its AirPlay password" | *Require Password* was switched on after pairing — enter it once. |
-| "Windows Firewall is stopping the TV…" | Older receivers only (see *Install*). Press **Allow**; Windows asks for permission once. The TV may then need up to half a minute before it answers again; AirBridge waits for it. |
-| "Waiting for … to respond" | The TV is busy finishing an earlier session, or asleep. It normally answers within 30 s. |
-| Stops right after starting | Another device may be AirPlaying to the TV. |
-| Blurry or blocky picture | Raise the bitrate under *Picture*; 20 Mbit/s is a good start for 1080p60. |
-| Stutter | *Picture → TV delay: Smoothest*, then a lower bitrate or 720p; prefer Ethernet. |
-| Extend shows only a wallpaper | That is the new, empty screen — drag a window onto it. |
-| Moonlight shows the main screen | It connected before the extra screen was there. End the session on the TV, then choose *Desktop* again. |
-| "No NVIDIA encoder" | See *Requirements*. |
+| **The iPad is not found, or cannot be reached** | Both must be on the same network. **Look at the iPad's Wi-Fi: it may have joined a phone's hotspot by itself.** Guest Wi-Fi and VPNs often keep devices apart too. The cable works in all these cases. |
+| Still not found | On the iPad: *Settings → Privacy & Security → Local Network → AirBridge* must be on. |
+| The cable is not noticed | Install *Apple Devices*, unlock the iPad, tap *Trust*, and keep the AirBridge app open. Some cables only charge. |
+| The code is refused | Close the pairing screen on the iPad and open it again for a new code. |
+| The iPad app no longer opens | Its 7 days are over. [Refresh it](docs/IPAD-INSTALL.md#every-7-days). |
+| "Update AirBridge on the …" | The PC and iPad versions speak different versions of their protocol; update the one it names. (Windows 2.2.0 and iPad 2.3.2 belong together.) |
+| The extra screen is empty | That is how a new screen looks. Drag a window onto it. |
+| Stutter | Prefer the cable, or Ethernet for the PC and 5 GHz Wi-Fi. Then choose the picture *Fastest*. For a TV, choose a longer delay. |
+| Blurry text | Choose the picture *Sharpest*. |
+| A film stays black | Copy-protected video cannot be captured. That is by design. |
+| The TV is not listed | Same network? You can also add it by its address (*Settings → Network* on the TV). |
+| The TV does not answer | It may still be ending an earlier session; give it 30 seconds. |
 
-Log file: `%LOCALAPPDATA%\AirBridge\airbridge.log` (settings and the pairing live next to it).
-`AirBridge.exe --selftest` writes `selftest.json` there: capture, packet sealing and a short real
-session.
+Not solved? [Open an issue](https://github.com/dynnx/AirBridge/issues/new/choose). AirBridge can make a report for it with
+names, addresses and keys removed; you see it before you share it.
 
-## What it is — and is not
+## Privacy
 
-- **Sender only.** AirBridge sends this PC's screen *to* AirPlay receivers. Receiving AirPlay
-  *from* an iPhone, iPad or Mac needs Apple's FairPlay, which is deliberately not implemented.
-- **Video only** for now — sound keeps playing on the PC.
-- **H.264 up to 1080p60.**
-- It relies on ordinary HomeKit pairing with *your own* devices; it does not bypass any
-  protection and cannot connect to a TV you cannot pair with.
+- The picture goes straight from your PC to your device. There is no server in between, no account and no statistics.
+- Over Wi-Fi the app's picture, sound and input are encrypted, with a separate key for each iPad. *Forget* one without affecting the others.
+- The PC shows which devices can see your screen. *Pause* hides it without disconnecting.
+- AirBridge goes online only to look for updates on GitHub, which you can switch off, and to fetch the display driver when you ask for it.
+- The plain Safari page is **not** encrypted. Use it only on networks you trust.
 
-## How it works
+Found a security problem? [Report it privately](SECURITY.md).
 
-```
-desktop ──DXGI duplication──► GPU scale/convert ──► NVENC ──► airbridge-capture.exe  (C, GStreamer)
-                                                                   │ framed records over a pipe
-                                                                   ▼
-Apple TV ◄── ChaCha20-Poly1305 frames over TCP ◄── airbridge (Python): pairing · session · timing
-```
+## Limits
 
-- **Pairing and control** – HomeKit pair-setup / pair-verify (through
-  [pyatv](https://github.com/postlund/pyatv)), an encrypted RTSP control channel, HTTP digest
-  when the TV has a password, and the mirror `SETUP` sequence for stream type 110.
-- **Timing** – every frame is stamped, on the TV's own clock, with the moment it is due.
-- **Video** – each frame is a 128-byte clear header plus H.264 NAL units sealed with
-  ChaCha20-Poly1305 under a key derived from the pairing session.
-- **Extend** – a virtual monitor is plugged in while the session runs, captured like any other
-  screen and unplugged afterwards. Over Moonlight, Sunshine does the capturing and sending.
+**Tried on real devices:** an iPad (A16) that pairs, reconnects by itself and works as an extra screen over Wi-Fi, and a picture
+on an Apple TV. All on one PC.
 
-The details — the exact packet layout, how to learn the TV's clock, what the TV does when
-something is off — are in **[docs/PROTOCOL.md](docs/PROTOCOL.md)**. They took a while to find
-and may save you the trouble. Thanks to [open-airplay](https://github.com/parsakhaz/open-airplay),
-whose notes cracked the timing part.
+**Not tested yet, or not enough:**
 
-## Building from source
+- On a real iPad: touch, Apple Pencil, sound, the cable, and switching between cable and Wi-Fi. They pass tests with a stand-in iPad.
+- Other iPads: older ones, 120 Hz ones, and iPadOS versions other than the newest
+- Several real devices at once
+- Intel graphics, PCs with only an AMD card, laptops with two graphics cards, and Windows 10
+- The Safari page
 
-```powershell
-git clone https://github.com/dynnx/AirBridge
-cd AirBridge
-py -3.12 -m venv .venv
-.venv\Scripts\pip install -r requirements-dev.txt
-scripts\setup_toolchain.ps1          # private MSYS2 + GStreamer + gcc under _toolchain\ (≈4 GB)
-native\build.ps1                     # builds native\build\airbridge-capture.exe
-.venv\Scripts\python -m airbridge    # run the app
-```
+On Wi-Fi the PC sometimes lowers the quality for a moment because the network cannot keep up, more often with the Apple TV.
 
-```
-airbridge/            Python package
-  app/                PySide6 tray UI
-  sender/             pairing, session, mirror stream, timing, streamer
-  capture.py          GStreamer pipelines + the helper process
-  manager.py          mirror / extend sessions
-  vdisplay.py         virtual display driver control
-  sunshine.py         Extend over Moonlight: points Sunshine at the extra screen
-  firewall.py         a Windows Firewall rule, for older receivers
-native/capture/       airbridge-capture.c – capture + hardware encode helper
-scripts/              stream.py, pair.py, capture_test.py, probe_cipher.py, build_release.py …
-tests/                wire-format tests (no TV, GPU or network needed)
-```
+**By design, for now:**
 
-```powershell
-.venv\Scripts\python -m unittest discover -s tests -v          # tests
-.venv\Scripts\python scripts\capture_test.py --secs 5          # capture + encode only
-.venv\Scripts\python scripts\stream.py 192.168.1.50 --secs 20  # mirror without the UI
-.venv\Scripts\python scripts\build_release.py                  # dist\AirBridge-<version>-win64.zip
-```
+- Up to eight devices and four different pictures at once. In practice, the Wi-Fi decides.
+- An Apple TV gets at most 1080p at 60 frames a second, and no sound.
+- It works in your own network or over a cable, not over the internet.
+- It sends the PC's screen. It cannot show an iPhone's or iPad's screen on the PC.
+- No HDR.
 
-Contributions are welcome — other hardware encoders (AMD, Intel), audio and HEVC are the
-obvious next steps.
+The [roadmap](docs/ROADMAP.md) says what may come next.
 
-## License
+## More
 
-[MIT](LICENSE). Bundled third-party components keep their own licenses, see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- [Install the iPad app](docs/IPAD-INSTALL.md) · [Safari page](docs/SAFARI.md) · [Moonlight](docs/MOONLIGHT.md)
+- [Build it yourself](docs/BUILDING.md) · [Contribute](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
+- How it works: [the PC and the iPad app](docs/APP-PROTOCOL.md), [AirPlay to a TV](docs/PROTOCOL.md)
 
-AirPlay, Apple TV and HomeKit are trademarks of Apple Inc. AirBridge is an independent project,
-not affiliated with or endorsed by Apple.
+[MIT licence](LICENSE). Bundled parts keep their own licences: [third-party notices](THIRD_PARTY_NOTICES.md).
+Thanks to [pyatv](https://github.com/postlund/pyatv), [GStreamer](https://gstreamer.freedesktop.org/) and
+[open-airplay](https://github.com/parsakhaz/open-airplay).
+
+iPad, Apple TV, AirPlay and Apple Pencil are trademarks of Apple Inc. AirBridge is an independent project, not affiliated
+with or endorsed by Apple, and not related to other products named Airbridge.

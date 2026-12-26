@@ -1,0 +1,55 @@
+name: Something does not work
+description: A problem with AirBridge on the PC or the iPad
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting this. Everything here is public: please leave out names, addresses and pairing codes.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be repeated?
+      placeholder: |
+        1. Connect the iPad with ...
+        2. ...
+  - type: dropdown
+    id: route
+    attributes:
+      label: How is the device connected?
+      options:
+        - iPad app, cable
+        - iPad app, Wi-Fi
+        - Apple TV
+        - Safari or another browser
+        - Not connected / something else
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: AirBridge on the PC, the iPad app if you use it, Windows, iPadOS or tvOS
+      placeholder: AirBridge 2.2.0, app 2.2.0, Windows 11 24H2, iPadOS 18
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Graphics card and device
+      placeholder: GeForce RTX 3060, iPad Air (5th generation)
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report from AirBridge
+      description: >
+        In AirBridge, "Check my setup" can make a report with names, addresses and keys removed.
+        Read it, then paste it here.

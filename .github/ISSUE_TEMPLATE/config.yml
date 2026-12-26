@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/dynnx/AirBridge/security/advisories/new
+    about: Please report it privately here, not in a public issue.
+  - name: Installing the iPad app
+    url: https://github.com/dynnx/AirBridge/blob/main/docs/IPAD-INSTALL.md
+    about: Step by step, with the usual problems.

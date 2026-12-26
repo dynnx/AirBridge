@@ -7,10 +7,12 @@
  * cost a frame of latency to find access-unit boundaries).
  *
  *   airbridge-capture.exe "<pipeline>"
+ *   airbridge-capture.exe --encoders      lists the video encoders of this PC (see list_encoders)
  *
  * The pipeline must contain   appsink name=vsink   (H.264/H.265, stream-format
- * avc/hvc1, alignment au) and may contain   appsink name=asink   (audio).
+ * avc/hvc1, alignment au),    appsink name=asink   (audio), or both.
  * The video encoder should be named "enc" so its bitrate can be changed live.
+ * Besides GStreamer's elements it can use airbridgewindowsrc (window-source.c).
  *
  * Record layout (little endian), 16-byte header followed by the payload:
  *     0  'A' 'B'
@@ -41,6 +43,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+
+#include "window-source.h"
 
 enum { REC_VCODEC = 1, REC_VIDEO = 2, REC_AUDIO = 3, REC_ACODEC = 4, REC_LOG = 9 };
 enum { FLAG_KEY = 1, FLAG_HEVC = 2 };
@@ -404,6 +408,13 @@ static gboolean on_bus_message(GstBus *bus, GstMessage *message, gpointer user_d
         g_free(debug);
         break;
     }
+    case GST_MESSAGE_INFO: {
+        GError *error = NULL;
+        gst_message_parse_info(message, &error, NULL);
+        log_msg("INFO from %s: %s", GST_OBJECT_NAME(message->src), error ? error->message : "?");
+        g_clear_error(&error);
+        break;
+    }
     case GST_MESSAGE_EOS:
         log_msg("end of stream");
         g_main_loop_quit(loop);
@@ -421,6 +432,65 @@ static gboolean on_bus_message(GstBus *bus, GstMessage *message, gpointer user_d
         break;
     }
     return TRUE;
+}
+
+/* ---- live bitrate --------------------------------------------------------------
+ * Commands use kbit/s and kbit; the encoders each have their own units.
+ *   nvd3d11h26xenc, amfh26xenc, qsvh26xenc   kbit/s, changed on the fly
+ *   openh264enc                              bit/s, changed on the fly
+ *   mfh26xenc                                kbit/s and a VBV in bytes, only read when it starts:
+ *                                            it is restarted between two pictures (~a key frame) */
+static guint restart_kbps = 0;           /* what a restarted encoder runs at, 0 = as in the pipeline */
+
+static GstPadProbeReturn restart_encoder(GstPad *before, GstPadProbeInfo *info, gpointer user_data)
+{
+    GstElement *enc = user_data;
+    GstPad *sink = gst_element_get_static_pad(enc, "sink");
+    /* unlinked and linked again, the pad sends its caps and segment to the fresh encoder */
+    gst_pad_unlink(before, sink);
+    gst_element_set_locked_state(enc, TRUE);
+    gst_element_set_state(enc, GST_STATE_NULL);
+    g_object_set(enc, "bitrate", restart_kbps, NULL);
+    gst_element_set_locked_state(enc, FALSE);
+    gst_element_sync_state_with_parent(enc);
+    gst_pad_link(before, sink);
+    gst_object_unref(sink);
+    return GST_PAD_PROBE_REMOVE;
+}
+
+static void set_bitrate(GstElement *enc, guint kbps, guint vbv_kbit)
+{
+    GObjectClass *klass = G_OBJECT_GET_CLASS(enc);
+    GstElementFactory *factory = gst_element_get_factory(enc);
+    const gchar *name = factory ? GST_OBJECT_NAME(factory) : "";
+    if (!g_object_class_find_property(klass, "bitrate")) {
+        return;
+    }
+    if (g_str_has_prefix(name, "openh264")) {
+        g_object_set(enc, "bitrate", kbps * 1000, NULL);
+    } else if (g_str_has_prefix(name, "mfh26")) {
+        /* every restart is a visible hiccup: small steps are not worth one */
+        guint now = 0;
+        g_object_get(enc, "bitrate", &now, NULL);
+        if (kbps * 5 > now * 4 && kbps * 5 < now * 6) {
+            return;
+        }
+        restart_kbps = kbps;
+        GstPad *sink = gst_element_get_static_pad(enc, "sink");
+        GstPad *before = gst_pad_get_peer(sink);
+        gst_object_unref(sink);
+        if (!before) {
+            return;
+        }
+        gst_pad_add_probe(before, GST_PAD_PROBE_TYPE_BLOCK_DOWNSTREAM, restart_encoder,
+                          gst_object_ref(enc), gst_object_unref);
+        gst_object_unref(before);
+    } else if (vbv_kbit > 0 && g_object_class_find_property(klass, "vbv-buffer-size")) {
+        g_object_set(enc, "bitrate", kbps, "vbv-buffer-size", vbv_kbit, NULL);
+    } else {
+        g_object_set(enc, "bitrate", kbps, NULL);
+    }
+    log_msg("bitrate set to %u kbit/s", kbps);
 }
 
 typedef struct {
@@ -446,17 +516,7 @@ static gboolean run_command(gpointer data)
     }
     case 'B': {
         GstElement *enc = gst_bin_get_by_name(GST_BIN(pipeline), "enc");
-        if (enc && cmd->value > 0) {
-            GObjectClass *klass = G_OBJECT_GET_CLASS(enc);
-            if (g_object_class_find_property(klass, "bitrate")) {
-                if (cmd->value2 > 0 && g_object_class_find_property(klass, "vbv-buffer-size")) {
-                    g_object_set(enc, "bitrate", cmd->value, "vbv-buffer-size", cmd->value2, NULL);
-                } else {
-                    g_object_set(enc, "bitrate", cmd->value, NULL);
-                }
-                log_msg("bitrate set to %u kbit/s", cmd->value);
-            }
-        }
+        if (enc && cmd->value > 0) set_bitrate(enc, cmd->value, cmd->value2);
         if (enc) gst_object_unref(enc);
         break;
     }
@@ -547,20 +607,64 @@ static void add_age_probe(const char *element, const char *pad_name, const char 
     gst_object_unref(elem);
 }
 
-static void attach_sink(const char *name, gboolean required, GstFlowReturn (*callback)(GstAppSink *, gpointer))
+static gboolean attach_sink(const char *name, GstFlowReturn (*callback)(GstAppSink *, gpointer))
 {
     GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), name);
     if (!sink) {
-        if (required) {
-            log_msg("ERROR required sink '%s' not found in pipeline", name);
-        }
-        return;
+        return FALSE;
     }
     /* never block the encoder and never hold stale frames */
     g_object_set(sink, "sync", FALSE, "max-buffers", 4, "drop", FALSE, "emit-signals", TRUE,
                  "enable-last-sample", FALSE, NULL);
     g_signal_connect(sink, "new-sample", G_CALLBACK(callback), NULL);
     gst_object_unref(sink);
+    return TRUE;
+}
+
+/* --encoders: one line per H.264/H.265 encoder element that exists on this PC:
+ *     <element> TAB <LUID of its graphics card, 0 = none> TAB <name>
+ * A plugin only offers elements the hardware and driver really have.  Media Foundation's (mfh26*)
+ * take two seconds to look up and are only listed with "--encoders mf". */
+static int list_encoders(gboolean media_foundation)
+{
+    GList *factories = gst_element_factory_list_get_elements(
+        GST_ELEMENT_FACTORY_TYPE_ENCODER | GST_ELEMENT_FACTORY_TYPE_MEDIA_VIDEO, GST_RANK_NONE);
+    for (GList *item = factories; item; item = item->next) {
+        GstElementFactory *factory = GST_ELEMENT_FACTORY(item->data);
+        const gchar *name = GST_OBJECT_NAME(factory);
+        if (!strstr(name, "h264") && !strstr(name, "h265")) {
+            continue;
+        }
+        if (g_str_has_prefix(name, "mfh26") != media_foundation) {
+            continue;
+        }
+        if (g_str_has_prefix(name, "d3d12") || g_str_has_prefix(name, "vulkan")) {
+            continue;                    /* not used by AirBridge, and slow to load */
+        }
+        GstElement *element = gst_element_factory_create(factory, NULL);
+        if (!element) {
+            continue;
+        }
+        gint64 luid = 0;
+        if (g_object_class_find_property(G_OBJECT_GET_CLASS(element), "adapter-luid")) {
+            g_object_get(element, "adapter-luid", &luid, NULL);
+        }
+        printf("%s\t%" G_GINT64_FORMAT "\t%s\n", name, luid,
+               gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_LONGNAME));
+        gst_object_unref(element);
+    }
+    gst_plugin_feature_list_free(factories);
+    return 0;
+}
+
+/* The last step.  Not "return" from main: that ends quit_thread first and then runs the DLLs' detach
+ * handlers, and a graphics driver that waits there for one of its threads would keep us for ever. */
+static int leave(int code)
+{
+    fflush(stdout);
+    fflush(stderr);
+    TerminateProcess(GetCurrentProcess(), (UINT) code);
+    return code;
 }
 
 int main(int argc, char **argv)
@@ -577,9 +681,18 @@ int main(int argc, char **argv)
 
     gst_init(&argc, &argv);
     if (argc < 2) {
-        fprintf(stderr, "usage: airbridge-capture \"<gstreamer pipeline with appsink name=vsink>\"\n");
+        fprintf(stderr, "usage: airbridge-capture \"<gstreamer pipeline with appsink name=vsink or asink>\"\n");
         return 64;
     }
+
+    if (strcmp(argv[1], "--encoders") == 0) {
+        return leave(list_encoders(argc > 2 && strcmp(argv[2], "mf") == 0));
+    }
+    window_source_register();
+
+    /* Before anything that loads a graphics driver: if that hangs and the parent goes away or says "Q",
+     * this thread still ends us.  Commands wait until the loop runs. */
+    CreateThread(NULL, 0, stdin_thread, NULL, 0, NULL);
 
     /* Encoding must not be starved by whatever is rendering on this PC. */
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
@@ -592,15 +705,19 @@ int main(int argc, char **argv)
     pipeline = gst_parse_launch(argv[1], &error);
     if (!pipeline) {
         log_msg("ERROR could not build pipeline: %s", error ? error->message : "unknown");
-        return 3;
+        return leave(3);
     }
     if (error) {
         log_msg("WARNING while building pipeline: %s", error->message);
         g_clear_error(&error);
     }
 
-    attach_sink("vsink", TRUE, on_video_sample);
-    attach_sink("asink", FALSE, on_audio_sample);
+    gboolean video = attach_sink("vsink", on_video_sample);
+    gboolean audio = attach_sink("asink", on_audio_sample);
+    if (!video && !audio) {
+        log_msg("ERROR the pipeline has no appsink named vsink or asink");
+        return leave(3);
+    }
     {
         GstElement *enc = gst_bin_get_by_name(GST_BIN(pipeline), "enc");
         if (enc) {
@@ -623,11 +740,21 @@ int main(int argc, char **argv)
     gst_bus_add_watch(bus, on_bus_message, NULL);
     gst_object_unref(bus);
 
-    CreateThread(NULL, 0, stdin_thread, NULL, 0, NULL);
-
     GstStateChangeReturn sret = gst_element_set_state(pipeline, GST_STATE_PLAYING);
     if (sret == GST_STATE_CHANGE_FAILURE) {
-        log_msg("ERROR pipeline refused to start");
+        GstMessage *reason;                  /* the loop that reports errors never ran */
+        gboolean said = FALSE;
+        bus = gst_element_get_bus(pipeline);
+        if ((reason = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR))) {     /* the first says why */
+            GError *why = NULL;
+            gst_message_parse_error(reason, &why, NULL);
+            log_msg("ERROR from %s: %s", GST_OBJECT_NAME(reason->src), why ? why->message : "?");
+            said = TRUE;
+            g_clear_error(&why);
+            gst_message_unref(reason);
+        }
+        gst_object_unref(bus);
+        if (!said) log_msg("ERROR pipeline refused to start");
         exit_code = 4;
     } else {
         g_main_loop_run(loop);
@@ -637,5 +764,5 @@ int main(int argc, char **argv)
     gst_element_set_state(pipeline, GST_STATE_NULL);
     gst_object_unref(pipeline);
     timeEndPeriod(1);
-    return exit_code;
+    return leave(exit_code);
 }

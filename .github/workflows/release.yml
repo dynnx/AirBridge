@@ -1,0 +1,117 @@
+# Started by hand.  On a tag like v2.2.0 it builds everything and leaves it as a DRAFT pre-release: nothing is
+# public until a maintainer has tried the files and presses Publish.  On a branch it only builds.
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  ipad:
+    uses: ./.github/workflows/ipad-app.yml
+
+  windows:
+    needs: tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: The tag must be the version in the code
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $version = python -c "import airbridge; print(airbridge.__version__)"
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME, but the code says $version." }
+
+      # The part of scripts/setup_toolchain.ps1 that a release needs.
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-ntldd
+
+      - name: Put the toolchain where the build scripts look for it
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          New-Item -ItemType Directory -Force _toolchain | Out-Null
+          New-Item -ItemType Junction -Path _toolchain\msys64 -Target $env:MSYS2_LOCATION | Out-Null
+          if (-not (Test-Path _toolchain\msys64\ucrt64\bin\gcc.exe)) { throw 'gcc is missing' }
+
+      - name: Build the capture helper
+        shell: powershell
+        run: .\native\build.ps1
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements-dev.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/build_release.py --require-installer
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows
+          path: |
+            dist/AirBridge-*-win64.zip
+            dist/AirBridge-*-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [windows, ipad]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write          # only this job may create the release
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          path: files
+          merge-multiple: true
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          ipad=$(sed -n 's/.*MARKETING_VERSION = \(.*\);/\1/p' ipad-app/AirBridge.xcodeproj/project.pbxproj | head -1)
+          test -n "$ipad"
+          mv files/AirBridge-iPad-unsigned.ipa "files/AirBridge-$ipad-unsigned.ipa"
+          (cd files && sha256sum -- *.zip *.exe *.ipa > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          # this version's part of the changelog
+          awk -v start="## $version" 'index($0, "## ") == 1 { on = index($0, start " ") == 1 || $0 == start; next } on' \
+            CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has nothing about $version"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" files/* --draft --prerelease --verify-tag \
+            --title "AirBridge $version" --notes-file notes.md

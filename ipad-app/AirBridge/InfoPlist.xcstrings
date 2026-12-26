@@ -1,0 +1,35 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSLocalNetworkUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lets your PC find this iPad and show its screen here over Wi-Fi."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Damit dein PC dieses iPad findet und seinen Bildschirm per WLAN hier zeigen kann."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permite que tu PC encuentre este iPad y muestre aquí su pantalla por Wi-Fi."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permet à votre PC de trouver cet iPad et d’y afficher son écran en Wi-Fi."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

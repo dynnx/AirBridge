@@ -1,4 +1,4 @@
-# Removes AirBridge (as installed by install.ps1).
+# Removes AirBridge (as installed by install.ps1 or the setup program).
 #
 #   irm https://raw.githubusercontent.com/dynnx/AirBridge/main/uninstall.ps1 | iex
 #
@@ -48,9 +48,13 @@
         }
     }
 
+    # installed with the setup program: let its uninstaller remove the entry in Windows' app list
+    $setup = Join-Path $installDir 'unins000.exe'
+    if (Test-Path -LiteralPath $setup) { Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait }
+
     if (Test-Path -LiteralPath $installDir) { Remove-Item -LiteralPath $installDir -Recurse -Force }
     if ($env:AIRBRIDGE_KEEP_DATA -ne '1' -and (Test-Path -LiteralPath $dataDir)) { Remove-Item -LiteralPath $dataDir -Recurse -Force }
 
     Write-Host 'AirBridge was removed.' -ForegroundColor Green
-    Write-Host 'If you installed the virtual display driver for Extend, remove it under Settings > Apps > Installed apps > "Parsec Virtual Display Driver".'
+    Write-Host 'If you installed the virtual display driver for extra screens, remove it under Settings > Apps > Installed apps > "Parsec Virtual Display Driver".'
 }

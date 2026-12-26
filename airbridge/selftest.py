@@ -1,10 +1,12 @@
 """``AirBridge --selftest``: check that this installation can capture, encode and send.
 
-    capture   grab the screen and encode it on the GPU for a few seconds
+    encoders  try every video encoder this PC could have
+    capture   grab the screen and encode it with the best one for a few seconds
+    pool      two devices showing the same picture share one helper
     stream    seal video packets and open them again over loopback
     ui        build the window without showing it
     discovery count the AirPlay receivers that answer   (skipped by --selftest-offline)
-    mirror    a short real session with the paired one  (skipped by --selftest-offline)
+    mirror    a short real session with a paired TV      (skipped by --selftest-offline)
 
 Writes ``selftest.json`` into the AirBridge data folder (a windowed app has no
 console).  Useful after installing, and it is how release builds are verified.
@@ -21,12 +23,21 @@ from airbridge import __version__
 from airbridge.paths import APP_DIR, ensure_app_dir
 
 
+def _encoder_check() -> Dict[str, Any]:
+    from airbridge import encoders
+
+    found = encoders.available(refresh=True)
+    return {"ok": bool(found), "found": [{"id": item.id, "hevc": item.hevc, "max_fps": item.max_fps}
+                                         for item in found]}
+
+
 def _capture_check(seconds: float) -> Dict[str, Any]:
+    from airbridge import encoders
     from airbridge.capture import REC_LOG, REC_VCODEC, REC_VIDEO, CaptureProcess, helper_path, \
         parse_video_config, screen_pipeline
 
     out: Dict[str, Any] = {"helper": str(helper_path()), "frames": 0, "config": None, "log": []}
-    capture = CaptureProcess(screen_pipeline(-1, 1280, 720, 60, 8000))
+    capture = CaptureProcess(screen_pipeline(-1, 1280, 720, 60, 8000, encoder=encoders.choose()))
     try:
         capture.start()
     except Exception as exc:  # noqa: BLE001
@@ -52,6 +63,46 @@ def _capture_check(seconds: float) -> Dict[str, Any]:
     capture.stop()
     thread.join(2.0)
     return out
+
+
+def _pool_check(seconds: float) -> Dict[str, Any]:
+    """Two subscribers of one test picture: each must first get the configuration, then a key frame."""
+    from airbridge.capture import REC_VCODEC, REC_VIDEO
+    from airbridge.pool import CapturePool, StreamSpec
+
+    spec = StreamSpec(kind="test", monitor_handle=0, window_handle=0, width=1280, height=720, fps=60,
+                      hevc=False, quality="speed", show_cursor=False)
+    pool = CapturePool()
+    results = [{"frames": 0, "config": False, "starts_right": False} for _ in range(2)]
+
+    def reader(subscription, result: Dict[str, Any]) -> None:
+        while True:
+            record = subscription.read_record()
+            if record is None:
+                return
+            if record.type == REC_VCODEC:
+                result["config"] = True
+            elif record.type == REC_VIDEO:
+                if not result["frames"]:
+                    result["starts_right"] = result["config"] and record.keyframe
+                result["frames"] += 1
+
+    subscriptions, threads = [], []
+    try:
+        for result in results:
+            subscription = pool.open(spec, 8000)
+            subscriptions.append(subscription)
+            subscription.start()
+            threads.append(threading.Thread(target=reader, args=(subscription, result), daemon=True))
+            threads[-1].start()
+            time.sleep(seconds / 2)                    # the second one joins a running picture
+    finally:
+        for subscription in subscriptions:
+            subscription.stop()
+        for thread in threads:
+            thread.join(2.0)
+    return {"ok": all(result["frames"] > 0 and result["starts_right"] for result in results),
+            "subscribers": results}
 
 
 def _stream_check() -> Dict[str, Any]:
@@ -102,17 +153,19 @@ def _ui_check() -> Dict[str, Any]:
 
     from airbridge.app import theme
     from airbridge.app.window import MainWindow
+    from airbridge.sessions import DeviceManager
+    from airbridge.settings import AppSettings
 
     app = QApplication.instance() or QApplication([])
     theme.configure(app)
-    MainWindow.scan = lambda self: None            # no network traffic from a self-test
-    window = MainWindow()
+    settings = AppSettings()                       # not the person's own; services stay off: no network
+    window = MainWindow(DeviceManager(settings, lambda: None), settings)
     window.setAttribute(Qt.WA_DontShowOnScreen, True)
     window.show()
     app.processEvents()
     image = window.grab().toImage()
-    window._quitting = True
-    window.close()
+    window.hide()
+    window.deleteLater()
     app.processEvents()
     return {"ok": (not image.isNull()) and image.width() > 200,
             "window": f"{image.width()}x{image.height()}", "platform": app.platformName()}
@@ -128,12 +181,14 @@ def _discovery_check() -> Dict[str, Any]:
 
 def _mirror_check(seconds: float) -> Dict[str, Any]:
     from airbridge import settings
+    from airbridge.model import TV
     from airbridge.sender.pairing import load_credentials
     from airbridge.sender.streamer import CONNECT_TIMEOUT, MirrorSender, Source, StreamSettings
 
     app = settings.load()
-    host = app.last_host
-    if not host or not load_credentials(host):
+    host = next((device.address for device in app.devices
+                 if device.kind == TV and device.address and load_credentials(device.address)), "")
+    if not host:
         return {"skipped": "no paired receiver"}
     stats, lines = [], []
     sender = MirrorSender(host, StreamSettings(width=1280, height=720, bitrate_kbps=8000),
@@ -162,9 +217,9 @@ def run(seconds: float = 3.0, network: bool = True) -> int:
     """Run the checks; ``network=False`` skips the live session with the paired receiver."""
     result: Dict[str, Any] = {"version": __version__, "frozen": bool(getattr(sys, "frozen", False)),
                               "app_dir": str(APP_DIR)}
-    for name, check in (("capture", lambda: _capture_check(seconds)), ("stream", _stream_check),
-                        ("ui", _ui_check), ("discovery", _discovery_check),
-                        ("mirror", lambda: _mirror_check(seconds))):
+    for name, check in (("encoders", _encoder_check), ("capture", lambda: _capture_check(seconds)),
+                        ("pool", lambda: _pool_check(seconds)), ("stream", _stream_check), ("ui", _ui_check),
+                        ("discovery", _discovery_check), ("mirror", lambda: _mirror_check(seconds))):
         if name in ("discovery", "mirror") and not network:
             continue
         try:
@@ -173,6 +228,6 @@ def run(seconds: float = 3.0, network: bool = True) -> int:
             result[name] = {"error": f"{type(exc).__name__}: {exc}"}
     ensure_app_dir()
     (APP_DIR / "selftest.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    ok = (result["capture"].get("frames", 0) > 0 and result["stream"].get("ok") is True
-          and result["ui"].get("ok") is True)
+    ok = result["capture"].get("frames", 0) > 0 and all(
+        result[name].get("ok") is True for name in ("encoders", "pool", "stream", "ui"))
     return 0 if ok else 1
