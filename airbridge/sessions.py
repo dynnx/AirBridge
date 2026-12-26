@@ -1401,6 +1401,10 @@ class DeviceManager:
                 return
             old = self._device(device_id)
             device = old or Device(device_id, IPAD, presence.name or "iPad")
+            if old is not None:
+                # Its id is no secret, so this may be another device that uses it: what the person allowed
+                # the first one, and showed it, has to be chosen again.
+                device = replace(device, touch=False, sound=False, show=EXTEND, window="")
             self._put(self._with_presence(replace(device, secret=sealed), presence))
             self._secrets[device_id] = secret
             run = self._run(device_id)
@@ -1408,6 +1412,9 @@ class DeviceManager:
             run.auto_due = old is None or run.unknown
             run.unknown = False
         self._save()                                 # at once: the iPad has stored its half
+        if presence.route == "Cable":                # there only the iPad asks, and nobody may be at this PC
+            self._message(tr("{name} was paired over the cable. If that was not you, forget it.",
+                             name=presence.name or "iPad"))
         self._look_at_presence()
         self._notify()
 

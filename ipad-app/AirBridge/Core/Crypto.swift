@@ -134,6 +134,10 @@ struct RecordCipher {
         self.key = SymmetricKey(data: key)
     }
 
+    /// The largest record to take next. Whoever has not yet proved that they know the secret could else make
+    /// the iPad hold 16 MB for them, on each connection.
+    var maxRecord: Int { counter == 0 ? 64 << 10 : 16 << 20 }
+
     /// The whole record, with its length in front.
     mutating func seal(_ message: Data) -> Data? {
         var record = Data(littleEndian: UInt32(message.count + RecordCipher.tagSize))

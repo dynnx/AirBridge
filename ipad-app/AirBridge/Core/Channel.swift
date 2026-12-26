@@ -184,7 +184,7 @@ final class Channel {
         read(4) { [weak self] length in
             guard let self = self else { return }
             let size = Int(length.integer(at: 0, bytes: 4))
-            guard size >= Message.headerSize + RecordCipher.tagSize, size <= Message.maxSize else {
+            guard size >= Message.headerSize + RecordCipher.tagSize, size <= self.opener?.maxRecord ?? 0 else {
                 return self.end()
             }
             self.read(size) { [weak self] body in

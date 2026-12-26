@@ -28,7 +28,6 @@ enum MessageType {
 
 struct Message {
     static let headerSize = 16
-    static let maxSize = 16 << 20
 
     var type: UInt8
     var flags: UInt8 = 0

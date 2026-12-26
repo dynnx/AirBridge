@@ -45,7 +45,9 @@ func checkRecords(_ values: [String: Any], _ name: String, key: Data, _ title: S
         let opened: Data? = opener.open(length: Data(sealed.prefix(4)), body: Data(sealed.dropFirst(4)))
         check("\(title) \(name) \(index) open", opened == message)
     }
+    check("\(title) \(name) large records only after a first one", opener.maxRecord == 16 << 20)
     var strict = RecordCipher(key: key)
+    check("\(title) \(name) a stranger may send only a small one", strict.maxRecord == 64 << 10)
     var damaged: Data = bytes(records[0], "record")
     damaged[damaged.count - 1] ^= 1
     check("\(title) \(name) damaged is refused",

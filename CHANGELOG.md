@@ -1,5 +1,18 @@
 # Changes
 
+## Not published yet
+
+**Safer** (after going through pairing, input and updates as an attacker would)
+
+- An iPad that is paired again has to be allowed again to control the PC. Before, another iPad that used the
+  same id could take over that permission, and over the cable the PC did not even ask. It now also says so when one is paired by cable.
+- A window title or a device's name that looks like HTML is shown as text. Before, Windows could be made to contact a stranger's server.
+- The driver's installer is checked once more right before it is started as administrator, and a command that a
+  program left for every command window no longer runs along when AirBridge changes the firewall as administrator
+- Guessing the code of the Safari page takes longer after each round of wrong ones
+- The iPad app takes only small messages from a PC that has not proved itself yet
+- `install.ps1` and `uninstall.ps1` refuse a folder like Downloads, whose other files they would have deleted
+
 ## 2.2.0
 
 The first version with the new window, several devices at once and a much larger iPad app. The files are

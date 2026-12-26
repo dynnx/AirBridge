@@ -713,7 +713,8 @@ class ManagerTest(unittest.TestCase):
             if free != [True]:
                 self.locked.append("held")
             self.changes.append(1)
-        self.manager = sessions.DeviceManager(self.app, on_change, parts=self.pc)
+        self.told = []
+        self.manager = sessions.DeviceManager(self.app, on_change, self.told.append, parts=self.pc)
         self.addCleanup(self.manager.shutdown)
         self.manager.start_services()
         self.hub = self.pc.the_hub
@@ -805,6 +806,18 @@ class ManagerTest(unittest.TestCase):
             self.expect("ipad:7", LIVE)
         self.assertEqual(self.hub.arguments["secrets"](), {"ipad:7": b"k" * 32})
         self.assertEqual(self.app.devices[0].secret, "sealed")
+
+    def test_a_device_that_is_paired_anew_has_to_be_allowed_again(self):
+        """An iPad's id is no secret: a visitor's device could use it, and over the cable only that device asks."""
+        self.start(ipad(1, touch=True, sound=True, show=MIRROR, auto=False), ipad(2, touch=True))
+        with mock.patch.object(sessions.settings_mod, "seal", return_value="sealed"), \
+                mock.patch.object(sessions.settings_mod, "save"):
+            self.hub.here["ipad:1"] = Presence("ipad:1")
+            self.hub.events.paired("ipad:1", Presence("ipad:1", route="Cable"), b"k" * 32)
+        first, second = (self.manager.view(f"ipad:{number}").device for number in (1, 2))
+        self.assertEqual((first.touch, first.sound, first.show), (False, False, sessions.EXTEND))
+        self.assertTrue(second.touch)
+        self.assertTrue(wait_for(lambda: any("cable" in text for text in self.told)))
 
     # ---- changes while it runs
     def test_turning_keeps_session_and_screen(self):

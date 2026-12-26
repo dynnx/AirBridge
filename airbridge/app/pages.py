@@ -12,7 +12,7 @@ from airbridge import __version__
 from airbridge.app import autostart, theme
 from airbridge.app.actions import HOTKEYS, hooks, hotkey_title
 from airbridge.app.widgets import (Button, Card, Divider, Group, Heading, Icon, Label, Notice, QrCode, ScrollPage,
-                                   Segmented, Spinner, SwitchRow)
+                                   Segmented, Spinner, SwitchRow, plain_tip)
 from airbridge.app.workers import CheckWorker, DriverInstallWorker, Job
 from airbridge.model import Check
 from airbridge.text import languages, tr
@@ -485,7 +485,7 @@ class SettingsPage(QWidget):
         """``text`` explains the setting: in the tooltip, or below the title when one has to know it."""
         row = SwitchRow(title, text if show else "")
         if not show:
-            row.setToolTip(text)
+            row.setToolTip(plain_tip(text))
             row.setAccessibleDescription(text)
         row.clicked.connect(slot)
         self.group.add(row)
@@ -493,7 +493,7 @@ class SettingsPage(QWidget):
 
     def _row(self, title: str, text: str, control: QWidget) -> SettingRow:
         row = SettingRow(title, "", control)
-        row.setToolTip(text)
+        row.setToolTip(plain_tip(text))
         control.setAccessibleDescription(text)
         self.group.add(row)
         return row

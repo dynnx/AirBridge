@@ -21,6 +21,13 @@
     $repo = 'dynnx/AirBridge'
     $installDir = if ($env:AIRBRIDGE_INSTALL_DIR) { $env:AIRBRIDGE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\AirBridge' }
     $installDir = [IO.Path]::GetFullPath($installDir)
+    # An update empties the folder, so it must be one of AirBridge's own and never a place for everything
+    $shared = @([IO.Path]::GetPathRoot($installDir), $env:USERPROFILE, $env:LOCALAPPDATA, $env:APPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)},
+        $env:ProgramData, $env:SystemRoot, $env:PUBLIC, (Join-Path $env:LOCALAPPDATA 'Programs'), (Join-Path $env:USERPROFILE 'Downloads'),
+        [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'))
+    if (@($shared | Where-Object { $_ -and $_.TrimEnd('\') -eq $installDir.TrimEnd('\') }).Count) {
+        throw "$installDir is not a folder of AirBridge's own - choose one, for example $(Join-Path $installDir 'AirBridge')."
+    }
 
     Write-Host ''
     Write-Host '  AirBridge - show this PC''s screen on an iPad or Apple TV' -ForegroundColor Cyan

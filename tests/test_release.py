@@ -1,4 +1,5 @@
 """The files around the code: links, workflows, scripts and version numbers.  No network."""
+import os
 import re
 import subprocess
 import sys
@@ -55,6 +56,29 @@ class Release(unittest.TestCase):
             file.write_bytes(b"abc")
             sums = build_release.write_sums([file]).read_bytes()
         self.assertEqual(sums, b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a.zip\n")
+
+    def test_the_scripts_refuse_to_empty_a_shared_folder(self):
+        """Somebody who unpacked the zip into Downloads must not lose the rest of Downloads."""
+        for name in ("install.ps1", "uninstall.ps1"):
+            with self.subTest(name):
+                text = (ROOT / name).read_text("utf-8")
+                refusal = text.index("$shared = @([IO.Path]::GetPathRoot($installDir), $env:USERPROFILE")
+                self.assertLess(refusal, text.index("Remove-Item"))
+                self.assertIn("'Downloads'", text[refusal:text.index("throw", refusal)])
+
+    @unittest.skipUnless(sys.platform == "win32", "needs PowerShell")
+    def test_the_uninstaller_leaves_downloads_alone(self):
+        with tempfile.TemporaryDirectory() as home:
+            downloads = Path(home) / "Downloads"
+            downloads.mkdir()
+            for name in ("AirBridge.exe", "holiday.jpg"):
+                (downloads / name).write_bytes(b"")
+            surroundings = {**os.environ, "USERPROFILE": home, "AIRBRIDGE_INSTALL_DIR": str(downloads) + "\\",
+                            "LOCALAPPDATA": str(Path(home) / "Local"), "AIRBRIDGE_KEEP_DATA": "1"}
+            done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                   str(ROOT / "uninstall.ps1")], env=surroundings, capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertTrue((downloads / "holiday.jpg").exists(), done.stdout + done.stderr)
 
     def test_powershell_scripts_parse(self):
         names = ["install.ps1", "uninstall.ps1", *(f"scripts/{p.name}" for p in (ROOT / "scripts").glob("*.ps1")),

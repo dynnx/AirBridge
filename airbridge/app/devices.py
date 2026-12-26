@@ -14,7 +14,7 @@ from airbridge import model
 from airbridge.app import theme
 from airbridge.app.widgets import (Button, Card, Disclosure, Divider, ElidedLabel, Group, Heading, IconButton,
                                    Label, ListRow, Notice, QrCode, ScrollPage, Segmented, Spinner, SwitchRow,
-                                   ask, painter)
+                                   ask, painter, plain_tip)
 from airbridge.model import BALANCED, CUSTOM, EXTEND, FAST, MIRROR, SHARP, WINDOW, Device, DeviceView
 from airbridge.text import tr
 
@@ -453,11 +453,11 @@ class DevicePanel(QWidget):
         rows.addWidget(Row(tr("Picture"), self.picture))
 
         self.touch = LineSwitch(tr("Touch and Pencil"))
-        self.touch.setToolTip(tr("Lets this iPad control the PC with fingers, Pencil and keyboard."))
+        self.touch.setToolTip(plain_tip(tr("Lets this iPad control the PC with fingers, Pencil and keyboard.")))
         self.sound = LineSwitch(tr("Sound here"))
-        self.sound.setToolTip(tr("Plays the sound of the PC on this iPad."))
+        self.sound.setToolTip(plain_tip(tr("Plays the sound of the PC on this iPad.")))
         self.auto = LineSwitch(tr("Connect automatically"))
-        self.auto.setToolTip(tr("Connects as soon as the app is open."))
+        self.auto.setToolTip(plain_tip(tr("Connects as soon as the app is open.")))
         for switch, name in ((self.touch, "touch"), (self.sound, "sound"), (self.auto, "auto")):
             switch.clicked.connect(lambda on, name=name: self._update(**{name: on}))
             rows.addWidget(switch)

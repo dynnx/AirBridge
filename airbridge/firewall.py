@@ -87,7 +87,7 @@ def allow_through_firewall(timeout: float = 60.0, browser: Optional[bool] = None
     if browser is None:
         browser = _browser_enabled()
     cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
-    if run_elevated(cmd, f'/c "{rule_commands(program_path(), browser)}"', timeout) is None:
+    if run_elevated(cmd, f'/d /c "{rule_commands(program_path(), browser)}"', timeout) is None:
         return False
     return rule_exists() and (not browser or rule_exists(IPAD_RULE_NAME))
 

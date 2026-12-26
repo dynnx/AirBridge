@@ -34,6 +34,7 @@ from airbridge.winperf import disable_power_throttling
 MAX_VIEWERS = 4
 MAX_WRONG_CODES = 5         # then a new code is made up
 CODE_PAUSE = 10.0           # ... and no code is accepted for so many seconds: else a program could try them all
+LONGEST_PAUSE = 3600.0      # ... twice as long each time, up to this
 STALLED = 5.0               # seconds without progress before a viewer is dropped
 
 _HEADERS = {
@@ -44,6 +45,11 @@ _HEADERS = {
 
 def new_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def code_pause(times: int) -> float:
+    """Seconds without codes after the wrong ones were too many for the ``times``-th time in a row."""
+    return min(LONGEST_PAUSE, CODE_PAUSE * 2 ** min(times - 1, 20)) if times > 0 else 0.0
 
 
 class BrowserSender:
@@ -60,7 +66,7 @@ class BrowserSender:
         self._bind, self._cert_file, self._addresses = bind, cert_file, addresses
         self._on_state, self._on_stats = on_state, on_stats
         self._log = log or (lambda message: None)
-        self._wrong_codes, self._paused_at = 0, -1e9
+        self._wrong_codes, self._paused_at, self._pauses = 0, -1e9, 0
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -163,7 +169,7 @@ class BrowserSender:
         return web.Response(text=page, content_type="text/html", headers=_HEADERS)
 
     async def _check_code(self, request: web.Request) -> web.Response:
-        if time.monotonic() - self._paused_at < CODE_PAUSE:
+        if time.monotonic() - self._paused_at < code_pause(self._pauses):
             return web.Response(status=429, headers=_HEADERS)
         try:
             given = (await request.text()).strip()
@@ -173,10 +179,11 @@ class BrowserSender:
             self._wrong_codes += 1
             if self._wrong_codes >= MAX_WRONG_CODES:
                 self._wrong_codes, self._paused_at = 0, time.monotonic()
+                self._pauses += 1
                 self.code = new_code()
                 self._log("too many wrong codes; made a new one")
             return web.Response(status=403, headers=_HEADERS)
-        self._wrong_codes = 0
+        self._wrong_codes = self._pauses = 0
         return web.Response(text=self.key, headers=_HEADERS)
 
     async def _shown(self, request: web.Request) -> web.Response:

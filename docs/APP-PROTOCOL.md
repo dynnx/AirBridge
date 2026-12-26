@@ -69,7 +69,7 @@ two such connections per address and six in all on Wi-Fi, and counts the cable s
 ### Encrypted records
 `u32 length` + ChaCha20-Poly1305 ciphertext and 16-byte tag. Associated data = the 4 length bytes, nonce =
 4 zero bytes + u64 record counter (per direction, from 0). One record holds exactly one message. Length is
-32 to 16 MiB. A record that cannot be opened ends the connection.
+32 to 16 MiB, for the first record from the PC and all from the app at most 64 KiB. A record that cannot be opened ends the connection.
 
 ## Messages
 Same layout in both directions: `u32 payload length, u8 type, u8 flags, u16 0, u64 time` + payload.

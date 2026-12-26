@@ -22,6 +22,7 @@ All of them work with the keyboard, show where the focus is and tell screen read
 """
 from __future__ import annotations
 
+import html
 import math
 from typing import Callable, Optional, Sequence, Tuple
 
@@ -47,6 +48,16 @@ def painter(widget: QWidget) -> QPainter:
 
 def elided(text: str, font: QFont, width: float) -> str:
     return QFontMetricsF(font).elidedText(text, Qt.ElideRight, max(0.0, width))
+
+
+def plain_tip(text: str) -> str:
+    """For setToolTip: names from the network and titles of windows are only text there too.
+
+    Qt would take one that looks like HTML for HTML, and fetch the pictures in it from wherever it says.
+    """
+    if "<" not in text and "&" not in text:
+        return text
+    return f"<qt>{html.escape(text)}</qt>".replace("\n", "<br>")
 
 
 def keyboard_focus(widget: QWidget) -> bool:
@@ -107,8 +118,8 @@ class ElidedLabel(Label):
         short = elided(self.text(), self.font(), self.width())
         p.drawText(self.rect(), int(Qt.AlignVCenter | Qt.AlignLeft), short)
         tip = self.text() if short != self.text() else ""
-        if tip != self.toolTip():
-            self.setToolTip(tip)
+        if plain_tip(tip) != self.toolTip():
+            self.setToolTip(plain_tip(tip))
 
 
 class Heading(Label):
@@ -246,7 +257,7 @@ class IconButton(_Pressable):
         super().__init__(parent)
         self._glyph = glyph
         self.setAccessibleName(name)
-        self.setToolTip(name)
+        self.setToolTip(plain_tip(name))
         self.setFixedSize(size, size)
         if on_click is not None:
             self.clicked.connect(lambda _checked=False: on_click())
@@ -358,7 +369,7 @@ class Segmented(QWidget):
         hover = self._index_at(event.position().x())
         if hover != self._hover:
             self._hover = hover
-            self.setToolTip(self._options[hover][0] if self._is_cut(hover) else "")
+            self.setToolTip(plain_tip(self._options[hover][0] if self._is_cut(hover) else ""))
             self.update()
 
     def _is_cut(self, index: int) -> bool:
@@ -766,8 +777,8 @@ class ListRow(_Pressable):
         p.drawText(QRectF(left, top + title_height, width, sub_height), int(Qt.AlignVCenter | Qt.AlignLeft),
                    subtitle)
         tip = "" if (title, subtitle) == (self.text(), self._subtitle) else f"{self.text()}\n{self._subtitle}"
-        if tip != self.toolTip():
-            self.setToolTip(tip)
+        if plain_tip(tip) != self.toolTip():
+            self.setToolTip(plain_tip(tip))
 
 
 class Card(QFrame):

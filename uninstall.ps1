@@ -10,6 +10,13 @@
     $ErrorActionPreference = 'Stop'
     $installDir = if ($env:AIRBRIDGE_INSTALL_DIR) { $env:AIRBRIDGE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\AirBridge' }
     $installDir = [IO.Path]::GetFullPath($installDir)
+    # Everything in the folder is deleted, so it must be one of AirBridge's own and never a place for everything
+    $shared = @([IO.Path]::GetPathRoot($installDir), $env:USERPROFILE, $env:LOCALAPPDATA, $env:APPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)},
+        $env:ProgramData, $env:SystemRoot, $env:PUBLIC, (Join-Path $env:LOCALAPPDATA 'Programs'), (Join-Path $env:USERPROFILE 'Downloads'),
+        [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'))
+    if (@($shared | Where-Object { $_ -and $_.TrimEnd('\') -eq $installDir.TrimEnd('\') }).Count) {
+        throw "$installDir holds more than AirBridge - nothing was removed. Delete AirBridge's files there by hand."
+    }
     $dataDir = Join-Path $env:LOCALAPPDATA 'AirBridge'
     $exe = Join-Path $installDir 'AirBridge.exe'
 

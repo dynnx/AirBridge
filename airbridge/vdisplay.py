@@ -646,6 +646,8 @@ def _sha256(path: Path) -> str:
 
 
 def run_installer(path: Path) -> bool:
-    """Start the installer elevated (Windows shows its own UAC prompt)."""
+    """Start the installer elevated (Windows shows its own UAC prompt), if it is still the file that was checked."""
+    if not path.exists() or _sha256(path) != DRIVER_SHA256:
+        raise VirtualDisplayError("the driver installer is not the file that was checked")
     result = ctypes.windll.shell32.ShellExecuteW(None, "runas", str(path), "/S", None, 1)
     return int(result) > 32
