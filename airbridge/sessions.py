@@ -26,7 +26,7 @@ from airbridge import settings as settings_mod
 from airbridge.displays import fit_size
 from airbridge.ipad.protocol import KEY, PEN, POINTER, SCROLL, TEXT, TOUCH
 from airbridge.model import (BROWSER, CONNECTING, ERROR, EXTEND, IPAD, LIVE, MIRROR, OFFLINE, PAUSED, READY,
-                             TV, WINDOW, Device, DeviceView, Found, Stats)
+                             TV, WINDOW, Device, DeviceView, Found, History, Stats)
 from airbridge.pool import CapturePool, StreamSpec
 from airbridge.sender.streamer import (CLOSED_MESSAGE, FIREWALL_MESSAGE, NO_ENCODER_MESSAGE, SILENT_MESSAGE,
                                        StreamSettings)
@@ -427,6 +427,8 @@ class Run:
         # what is shown
         self.state = CONNECTING              # counts only while wanted
         self.detail = ""
+        self.history = History()             # since it was connected; stays readable afterwards
+        self.stats_at = 0.0
         self.error: Optional[Problem] = None
         self.route = ""
         self.stats = Stats()
@@ -869,6 +871,8 @@ class DeviceManager:
         paired = (bool(device.secret) if device.kind == IPAD else
                   device.kind != TV or self._tv_paired.get(device.address, True))
         view = DeviceView(device, paired=paired)
+        if run is not None and run.history.seconds:
+            view.history = replace(run.history)
         presence = run.presence if run is not None else None
         view.can_share = bool(getattr(presence, "share", 0)) and not getattr(presence, "old", False)
         view.transfers = self.share.view(device.id) if device.kind == IPAD else ()
@@ -955,6 +959,7 @@ class DeviceManager:
                     run.state, run.detail, run.renew = CONNECTING, "", True
                     run.route = self._route(device, run)
                     run.stats, run.kbps, run.live_since = Stats(), 0, 0.0
+                    run.history, run.stats_at = History(), 0.0
                     run.failures, run.retry_at, run.failure = 0, 0.0, None
                     self.app.last_device = device_id
                     self._kick(run)
@@ -1286,12 +1291,15 @@ class DeviceManager:
                 return
             device = self._device(run.id)
             injector = run.injector if state != "streaming" else None
+            if state != "streaming" and run.state == LIVE:
+                run.history.interruptions += 1
             if state == "streaming":
                 now = time.monotonic()
                 if run.state != LIVE:
                     run.steady_since = now
                 run.state, run.detail = LIVE, ""
                 run.live_since = run.live_since or now
+                run.stats_at = now
             elif state in ("error", "stopped"):
                 run.broken, run.failure = True, error or "screen capture ended"
                 self._kick(run)
@@ -1331,6 +1339,11 @@ class DeviceManager:
             run.stats = Stats(fps=stats.fps, mbps=stats.bitrate_kbps / 1000, delay_ms=stats.latency_ms,
                               width=stats.width or spec.width, height=stats.height or spec.height,
                               codec="HEVC" if spec.hevc else "H.264", encoder=self._pool.encoder_name(spec))
+            now = time.monotonic()
+            if run.state == LIVE and run.stats_at:
+                run.history.add(min(2.0, now - run.stats_at), run.stats, spec.fps, run.kbps, run.plan.bitrate_kbps,
+                                run.route)
+            run.stats_at = now
         self._notify()
 
     # ------------------------------------------------------------------ touch and keys

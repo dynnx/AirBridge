@@ -11,6 +11,7 @@ import os
 import plistlib
 import re
 import socket
+import dataclasses
 import struct
 import sys
 import tempfile
@@ -31,7 +32,7 @@ from fake_manager import FakeManager  # noqa: E402
 
 from airbridge import checks, firewall, hotkeys, report, selftest, text, updater, vdisplay  # noqa: E402
 from airbridge.model import (ERR_FIREWALL, ERR_UPDATE, EXTEND, IPAD, LIVE, MIRROR, OFFLINE, READY, TV,  # noqa: E402
-                             Check, Device, DeviceView, Found, Stats)
+                             Check, Device, DeviceView, Found, History, Stats)
 
 
 def setUpModule():
@@ -39,8 +40,8 @@ def setUpModule():
 
 
 def encoders(*ids):
-    names = {"nvenc": "NVIDIA", "software": "Software"}
-    found = [types.SimpleNamespace(id=i, name=names[i], hevc=i == "nvenc", max_fps=120) for i in ids]
+    names = {"nvenc": "NVIDIA", "qsv": "Intel", "software": "Software"}
+    found = [types.SimpleNamespace(id=i, name=names[i], hevc=i != "software", max_fps=120) for i in ids]
     fake = types.ModuleType("airbridge.encoders")
     fake.available = lambda refresh=False: found
     return fake
@@ -269,6 +270,34 @@ class Report(unittest.TestCase):
                        "File pool.py line 7", "network PROBLEM", "OSError", "Safari page: on"):
             self.assertIn(useful, made)
         self.assertEqual(made.count("```"), 2)
+
+    def test_how_it_runs(self):
+        app = FakeManager().app
+        app.pc_name = "GRETAS-PC"
+        views = [DeviceView(Device("ipad:0f8fad5b", IPAD, "Greta’s Tablet", "iPad (A16)", "192.168.1.60", "c2VjcmV0",
+                                   show=EXTEND, window="word.exe|Love letter", width=2360, height=1640, sound=True)),
+                 DeviceView(Device("ipad:2", IPAD, "Kitchen", "Greta’s Tablet `x` <b>", window="")),
+                 DeviceView(Device("ipad:3", IPAD, "Never Seen"), detail="Greta's Tablet at 192.168.1.60 left")]
+        first = views[0].history = History()
+        good = Stats(60, 14.2, 9.0, 2360, 1640, "HEVC", "Intel")
+        first.add(1.0, Stats(5, 1, 400, 2360, 1640, "HEVC", "Intel"), 60, 30000, 30000, "Wi-Fi")    # just starting
+        for _ in range(7198):
+            first.add(1.0, good, 60, 30000, 30000, "Wi-Fi")
+        first.add(1.0, dataclasses.replace(good, fps=41, delay_ms=88), 60, 9000, 30000, "Cable")
+        first.interruptions = 2
+        views[1].history = History()
+        views[1].history.add(1.0, good, 60, 0, 30000, "")
+        with fake_module("encoders", encoders("qsv")), \
+                mock.patch.object(report, "_about_this_pc", return_value=["greta"]), \
+                mock.patch.object(checks, "graphics_cards", return_value=[("Intel(R) Iris(R) Xe Graphics", "32.0.1")]):
+            made = report.how_it_runs(app, views)
+        for secret in ("greta", "192.168", "0f8fad5b", "c2vjcm", "love", "word.exe", "kitchen", "never seen", "<b>"):
+            self.assertNotIn(secret, made.lower())
+        for useful in ("iPad (A16)", "2360x1640 HEVC by Intel", "over Wi-Fi and Cable", "ran for 2 h 0 min",
+                       "interruptions: 2", "60.0 of 60", "41 in the worst second", "1 s below nine tenths",
+                       "9 ms on average, 88 ms at worst", "30 Mbit/s wanted, 9 at the lowest", "Iris", "sound"):
+            self.assertIn(useful, made)
+        self.assertIn("Nothing was shown", report.how_it_runs(app, views[2:]))
 
     def test_works_when_everything_else_is_broken(self):
         broken = types.ModuleType("airbridge.encoders")

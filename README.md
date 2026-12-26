@@ -150,6 +150,9 @@ Open **Check my setup** first. It tests graphics, driver, network, firewall and 
 Not solved? [Open an issue](https://github.com/dynnx/AirBridge/issues/new/choose). AirBridge can make a report for it with
 names, addresses and keys removed; you see it before you share it.
 
+It works? That helps too: *Check my setup → Report how it runs* sums up your graphics card, speed and delay,
+without names or addresses, to post [here](https://github.com/dynnx/AirBridge/issues/new?template=works.yml) yourself.
+
 ## Privacy
 
 - The picture goes straight from your PC to your device. There is no server in between, no account and no statistics.

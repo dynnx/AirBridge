@@ -394,6 +394,26 @@ class Reporting(unittest.TestCase):
         self.assertNotIn("secret-free", opened.call_args.args[0])
         dialog.reject()
 
+    def test_how_it_runs(self):
+        """Its own text and its own form; the checks, which may name devices, are not even run."""
+        with mock.patch("airbridge.report.how_it_runs", return_value="### This PC\nnumbers"), \
+                mock.patch("airbridge.checks.run", side_effect=AssertionError("not here")), \
+                mock.patch.object(dialogs, "open_url") as opened:
+            dialog = dialogs.ReportDialog(FakeManager(), runs=True)
+            self.assertTrue(until(dialog.open_button.isEnabled))
+            opened.assert_not_called()
+            dialog.open_button.click()
+        self.assertEqual(QGuiApplication.clipboard().text(), "### This PC\nnumbers")
+        opened.assert_called_once_with(dialogs.WORKS_URL)
+        dialog.reject()
+
+    def test_both_buttons_are_on_the_page(self):
+        page = pages.CheckPage(FakeManager())
+        with mock.patch.object(dialogs, "ReportDialog") as dialog:
+            page.report.click()
+            page.runs.click()
+        self.assertEqual([call.args[2] for call in dialog.call_args_list], [False, True])
+
 
 class Shortcuts(unittest.TestCase):
     def test_connect_last(self):

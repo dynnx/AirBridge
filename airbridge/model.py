@@ -62,6 +62,48 @@ class Stats:
     encoder: str = ""                        # "NVIDIA" | "AMD" | "Intel" | "Windows" | "Software"
 
 
+@dataclass
+class History:
+    """How the picture ran since the device was connected.  Numbers only, for "Report how it runs"."""
+    seconds: float = 0.0                     # with a picture
+    slow: float = 0.0                        # of these, with less than nine tenths of the wanted rate
+    wanted_fps: int = 0
+    lowest_fps: float = 0.0
+    lowest_kbps: int = 0                     # the encoder had to go down to this
+    wanted_kbps: int = 0
+    longest_delay_ms: float = 0.0
+    interruptions: int = 0                   # the picture was gone, and nobody had asked for that
+    routes: Tuple[str, ...] = ()
+    last: Stats = field(default_factory=Stats)
+    fps_sum: float = 0.0
+    delay_sum: float = 0.0
+
+    WARM_UP = 3.0                            # seconds that say nothing yet
+
+    def add(self, seconds: float, stats: Stats, wanted_fps: int, kbps: int, wanted_kbps: int, route: str) -> None:
+        self.wanted_fps, self.wanted_kbps, self.last = wanted_fps, wanted_kbps, stats
+        if route and route not in self.routes:
+            self.routes += (route,)
+        early = self.seconds < self.WARM_UP
+        self.seconds += seconds
+        self.fps_sum += stats.fps * seconds
+        self.delay_sum += stats.delay_ms * seconds
+        if early:
+            return
+        self.slow += seconds if stats.fps < 0.9 * wanted_fps else 0.0
+        self.lowest_fps = min(self.lowest_fps or stats.fps, stats.fps)
+        self.lowest_kbps = min(self.lowest_kbps or kbps, kbps) if kbps else self.lowest_kbps
+        self.longest_delay_ms = max(self.longest_delay_ms, stats.delay_ms)
+
+    @property
+    def fps(self) -> float:
+        return self.fps_sum / self.seconds if self.seconds else 0.0
+
+    @property
+    def delay_ms(self) -> float:
+        return self.delay_sum / self.seconds if self.seconds else 0.0
+
+
 @dataclass(frozen=True)
 class Transfer:
     """A file on its way to or from an iPad, or one that has arrived."""
@@ -90,6 +132,7 @@ class DeviceView:
     paired: bool = True
     can_share: bool = False                  # an iPad whose open app knows the clipboard and files
     transfers: Tuple[Transfer, ...] = ()
+    history: Optional[History] = None        # None = it has not shown a picture yet
 
     @property
     def id(self) -> str:

@@ -68,6 +68,24 @@ REPORT = """### Setup
 ```"""
 
 
+RUNS = """### This PC
+
+- AirBridge 2.2.0 (app)
+- Windows 11, build 26100
+- Graphics: Intel(R) Iris(R) Xe Graphics, driver 32.0.101.6078
+- Video encoders: Intel + HEVC, Software
+
+### How it ran
+
+- **iPad (A16)**, screen 2360x1640 at 60 Hz
+  - extend, picture balanced: 2360x1640 H.264 by Intel, over Wi-Fi and Cable
+  - ran for 2 h 4 min, interruptions: 0
+  - 59.9 of 60 pictures/s on average, 52 in the worst second; 3 s below nine tenths
+  - 12 ms on average, 48 ms at worst (from capture to shown, as the screen reports it)
+  - 30 Mbit/s wanted, 22 at the lowest
+  - switched on: touch, sound"""
+
+
 class Lines(QThread):
     """Stands in for CheckWorker."""
 
@@ -123,6 +141,7 @@ def main() -> int:
     airbridge.encoders = sys.modules["airbridge.encoders"] = Encoders("airbridge.encoders")
     for patch in (mock.patch.object(autostart, "enabled", return_value=True),
                   mock.patch("airbridge.report.build", return_value=REPORT),
+                  mock.patch("airbridge.report.how_it_runs", return_value=RUNS),
                   mock.patch("airbridge.checks.run", return_value=iter(LINES))):
         patch.start()
 
@@ -199,6 +218,7 @@ def main() -> int:
         dialogs.quiet_focus(dialog.later)
         shoot("update-downloading", dialog).done(0)
         shoot("report", dialogs.ReportDialog(manager), 400).done(0)
+        shoot("report-runs", dialogs.ReportDialog(manager, runs=True), 400).done(0)
         shoot("licences", dialogs.LicencesDialog()).done(0)
         from airbridge.app.tray import Tray
         window = QWidget()

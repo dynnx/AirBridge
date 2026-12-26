@@ -11,8 +11,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLineEdit, 
 from airbridge import __version__
 from airbridge.app import autostart, theme
 from airbridge.app.actions import HOTKEYS, hooks, hotkey_title
-from airbridge.app.widgets import (Button, Card, Divider, Group, Heading, Icon, Label, Notice, QrCode, ScrollPage,
-                                   Segmented, Spinner, SwitchRow, plain_tip)
+from airbridge.app.widgets import (Button, Card, Divider, FlowBox, Group, Heading, Icon, Label, Notice, QrCode,
+                                   ScrollPage, Segmented, Spinner, SwitchRow, plain_tip)
 from airbridge.app.workers import CheckWorker, DriverInstallWorker, Job
 from airbridge.model import Check
 from airbridge.text import languages, tr
@@ -267,6 +267,7 @@ class CheckPage(QWidget):
         self.checklist.finished.connect(self._finished)
         self.again = Button(tr("Check again"), "primary", on_click=self.checklist.run)
         self.report = Button(tr("Report a problem"), on_click=self._report)
+        self.runs = Button(tr("Report how it runs"), on_click=lambda: self._report(runs=True))
         page.body.addWidget(self.heading)
         page.body.addWidget(self.summary)
         page.body.addSpacing(4)
@@ -274,12 +275,10 @@ class CheckPage(QWidget):
         self.group.add(self.checklist)
         page.body.addWidget(self.group)
         page.body.addSpacing(10)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(10)
-        buttons.addWidget(self.again)
-        buttons.addWidget(self.report)
-        buttons.addStretch(1)
-        page.body.addLayout(buttons)
+        buttons = FlowBox(spacing=10)
+        for button in (self.again, self.report, self.runs):
+            buttons.add(button)
+        page.body.addWidget(buttons)
         page.body.addStretch(1)
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -308,10 +307,10 @@ class CheckPage(QWidget):
             self.heading.setText(tr("{count} things need your attention", count=problems))
             self.summary.setText(tr("Start with the first one. The others may depend on it."))
 
-    def _report(self) -> None:
+    def _report(self, runs: bool = False) -> None:
         from airbridge.app.dialogs import ReportDialog
 
-        ReportDialog(self.manager, self.window()).exec()
+        ReportDialog(self.manager, self.window(), runs).exec()
 
 
 def check_for_update(parent: QWidget, say: Callable[[str], None]) -> Job:

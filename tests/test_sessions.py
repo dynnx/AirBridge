@@ -1084,6 +1084,26 @@ class ManagerTest(unittest.TestCase):
         view = self.expect(id, ERROR)
         self.assertEqual((view.error_kind, view.paired), ("unpaired", False))
 
+    def test_how_a_device_ran_is_kept(self):
+        self.live()
+        id, sender = "ipad:1", self.pc.senders[-1]
+        for _ in range(3):
+            time.sleep(0.02)
+            sender.on_stats(StreamStats(fps=60, bitrate_kbps=9000, latency_ms=8, encoder_bitrate_kbps=9000))
+        history = self.manager.view(id).history
+        self.assertGreater(history.seconds, 0.05)
+        self.assertEqual((history.interruptions, history.wanted_fps, history.routes), (0, 60, ("Wi-Fi",)))
+        sender.on_state("waiting", None)
+        sender.on_state("waiting", None)
+        sender.on_state("streaming", None)
+        self.assertEqual(self.manager.view(id).history.interruptions, 1)
+        self.manager.disconnect(id)                                    # wanted, so nothing to count
+        self.assertTrue(wait_for(lambda: self.manager.view(id).state != LIVE))
+        self.assertEqual(self.manager.view(id).history.interruptions, 1)
+        self.manager.connect(id)
+        self.expect(id, LIVE)
+        self.assertTrue(self.manager.view(id).history is None or self.manager.view(id).history.interruptions == 0)
+
     def test_tv_sound_belongs_to_the_session(self):
         self.start(tv())
         id = "tv:192.168.1.50"

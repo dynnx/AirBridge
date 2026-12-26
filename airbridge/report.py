@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Iterable, List, Sequence
 
 from airbridge import __version__
-from airbridge.model import Check, DeviceView
+from airbridge.model import BROWSER, IPAD, TV, Check, DeviceView
 from airbridge.paths import APP_DIR
 
 LOG_LINES = 60
@@ -189,18 +189,18 @@ def _device_lines(number: int, view: DeviceView, scrub: Scrubber) -> List[str]:
     return lines
 
 
-def build(app, views: Sequence[DeviceView], checks: Iterable[Check] = ()) -> str:
-    """Markdown for a GitHub issue.  Can take seconds the first time: not for the UI thread."""
-    from airbridge.checks import graphics_cards
-
+def _scrubber(app, views: Sequence[DeviceView]) -> Scrubber:
     private = [*_about_this_pc(), *_settings_texts(app)]
     for view in views:
         private += _settings_texts(view.device)
-    scrub = Scrubber(private)
+    return Scrubber(private)
+
+
+def _setup_lines(scrub: Scrubber) -> List[str]:
+    from airbridge.checks import graphics_cards
+
     build_number = sys.getwindowsversion().build if sys.platform == "win32" else 0
-    lines = ["### What happened", "", "(Please describe it here: what you did, what you saw.)", "",
-             "### Setup", "",
-             f"- AirBridge {__version__} ({'app' if getattr(sys, 'frozen', False) else 'from source'})",
+    lines = [f"- AirBridge {__version__} ({'app' if getattr(sys, 'frozen', False) else 'from source'})",
              f"- Windows {'11' if build_number >= 22000 else '10'}, build {build_number}"]
     for name, version in graphics_cards():
         version = version if re.fullmatch(r"[\d.]{1,30}", version) else "unknown"
@@ -211,6 +211,57 @@ def build(app, views: Sequence[DeviceView], checks: Iterable[Check] = ()) -> str
         lines.append(f"- Video encoders: {found or 'none'}")
     except Exception as exc:  # noqa: BLE001 - the report is most needed when things are broken
         lines.append(f"- Video encoders: {type(exc).__name__}")
+    return lines
+
+
+def _long(seconds: float) -> str:
+    minutes = int(seconds) // 60
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else (
+        f"{minutes} min" if minutes else f"{int(seconds)} s")
+
+
+def _run_lines(view: DeviceView, scrub: Scrubber) -> List[str]:
+    """How one device ran.  Numbers and words of our own; only its model is somebody else's text."""
+    device, run = view.device, view.history
+    last = run.last
+    size = f", screen {int(device.width)}x{int(device.height)} at {int(device.refresh)} Hz" if device.width else ""
+    lines = [f"- **{_inline(scrub(device.model)) or _inline(scrub(device.kind))}**{size}",
+             f"  - {_inline(scrub(device.show))}, picture {_inline(scrub(device.picture))}: "
+             f"{int(last.width)}x{int(last.height)} {_inline(scrub(last.codec))} "
+             f"by {_inline(scrub(last.encoder)) or 'unknown'}, over {_inline(' and '.join(run.routes)) or 'unknown'}",
+             f"  - ran for {_long(run.seconds)}, interruptions: {run.interruptions}",
+             f"  - {run.fps:.1f} of {run.wanted_fps} pictures/s on average, {run.lowest_fps:.0f} in the worst second; "
+             f"{_long(run.slow)} below nine tenths",
+             f"  - {run.delay_ms:.0f} ms on average, {run.longest_delay_ms:.0f} ms at worst "
+             + ("(from capture to shown, as the screen reports it)" if device.kind == IPAD else
+                "(on the PC only; the TV adds its own fixed delay)" if device.kind == TV else "(as the page reports it)"),
+             f"  - {run.wanted_kbps / 1000:.0f} Mbit/s wanted, "
+             + (f"{run.lowest_kbps / 1000:.0f} at the lowest" if run.lowest_kbps else "lowest not known")]
+    if device.kind != BROWSER:
+        used = [word for word, on in (("touch", device.touch), ("sound", device.sound),
+                                      ("clipboard and files", device.share_out or device.share_in)) if on]
+        lines.append(f"  - switched on: {', '.join(used) or 'nothing else'}")
+    return lines
+
+
+def how_it_runs(app, views: Sequence[DeviceView]) -> str:
+    """For "It works on my PC" on GitHub: what this PC has, and how the picture ran on each device."""
+    scrub = _scrubber(app, views)
+    lines = ["### This PC", "", *_setup_lines(scrub), "", "### How it ran", ""]
+    ran = [view for view in views if view.history is not None]
+    for view in ran:
+        lines += _run_lines(view, scrub)
+    if not ran:
+        lines.append("Nothing was shown since AirBridge started.")
+    lines += ["", "### What I noticed", "", "(Please write a line: smooth or not, sharp or not, anything odd.)", ""]
+    return "\n".join(lines)
+
+
+def build(app, views: Sequence[DeviceView], checks: Iterable[Check] = ()) -> str:
+    """Markdown for a GitHub issue.  Can take seconds the first time: not for the UI thread."""
+    scrub = _scrubber(app, views)
+    lines = ["### What happened", "", "(Please describe it here: what you did, what you saw.)", "",
+             "### Setup", "", *_setup_lines(scrub)]
     lines.append(f"- Safari page: {'on' if getattr(app, 'browser_enabled', False) else 'off'}")
     words = {True: "ok", False: "PROBLEM", None: "note"}
     results = [f"{item.id} {words[item.ok]}" for item in checks]

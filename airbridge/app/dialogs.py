@@ -24,6 +24,7 @@ log = logging.getLogger("airbridge")
 
 GUIDE_URL = f"{REPO_URL}/blob/main/docs/IPAD-INSTALL.md"
 NEW_ISSUE_URL = f"{REPO_URL}/issues/new?template=bug.yml"
+WORKS_URL = f"{REPO_URL}/issues/new?template=works.yml"
 
 
 def quiet_focus(widget: QWidget) -> None:
@@ -1188,13 +1189,20 @@ class UpdateDialog(Dialog):
 
 # --------------------------------------------------------------------------- report and licences
 class ReportDialog(Dialog):
-    """Shows the report before anybody else sees it.  Nothing is sent from here."""
+    """Shows the report before anybody else sees it.  Nothing is sent from here.
 
-    def __init__(self, manager, parent=None) -> None:
-        super().__init__(tr("Report a problem"), parent, 600)
-        self.body.addWidget(Label(tr("This is what would help to find the problem. Names, addresses and keys are "
-                                     "taken out. Nothing is sent until you post it on GitHub yourself."),
-                                  "secondary", wrap=True))
+    ``runs``: not about a problem, but how well it works on this PC.
+    """
+
+    def __init__(self, manager, parent=None, runs: bool = False) -> None:
+        super().__init__(tr("Report how it runs") if runs else tr("Report a problem"), parent, 600)
+        self._url = WORKS_URL if runs else NEW_ISSUE_URL
+        self.body.addWidget(Label(
+            tr("This tells others whether their PC will do. It has no names, addresses or device names in it. "
+               "It says most after a device has been connected for a while. Nothing is sent until you post it on "
+               "GitHub yourself.") if runs else
+            tr("This is what would help to find the problem. Names, addresses and keys are "
+               "taken out. Nothing is sent until you post it on GitHub yourself."), "secondary", wrap=True))
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
         fixed = theme.font(9)
@@ -1220,6 +1228,8 @@ class ReportDialog(Dialog):
         def work() -> str:
             from airbridge import checks, report
 
+            if runs:
+                return report.how_it_runs(manager.app, manager.views())
             return report.build(manager.app, manager.views(), list(checks.run(manager)))
 
         self._job = Job(work, self)
@@ -1245,7 +1255,7 @@ class ReportDialog(Dialog):
     def _open(self) -> None:
         self._copy()
         self.status.setText(tr("Copied. Paste it into the last field of the form on GitHub."))
-        open_url(NEW_ISSUE_URL)                  # the report itself never goes into an address
+        open_url(self._url)                  # the report itself never goes into an address
 
     def done(self, result: int) -> None:
         if self._job.isRunning():

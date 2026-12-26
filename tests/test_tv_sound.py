@@ -503,6 +503,16 @@ class Sessions(unittest.TestCase):
         self.wait(lambda: self.stats and self.stats[-1].frames_total > 40)
         self.assertEqual(sum("no sound card" in line for line in self.lines), 1)
 
+    def test_the_tv_goes_away_without_a_word(self):
+        """After a sleep, or when somebody pulls its plug.  Trying again is up to sessions.py."""
+        tv = FakeTv()
+        sender = self.run_against(tv, sound=False)
+        self.wait(lambda: sender._frames_total > 20)
+        for sock in tv.open:
+            sock.close()
+        self.wait(lambda: self.states[-1] == "error")
+        self.assertIn(sender.error, (streamer.CLOSED_MESSAGE, streamer.SILENT_MESSAGE))
+
     def test_switched_off_quickly(self):
         tv = FakeTv()
         audio_side = []

@@ -53,4 +53,4 @@ body:
     id: numbers
     attributes:
       label: Speed, and anything that was not right
-      description: Frames per second, delay and encoder, as AirBridge shows them
+      description: '"Check my setup" in AirBridge has a button "Report how it runs". Paste what it made here, or write down frames per second, delay and encoder yourself.'
