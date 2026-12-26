@@ -68,11 +68,11 @@ class History:
     seconds: float = 0.0                     # with a picture
     slow: float = 0.0                        # of these, with less than nine tenths of the wanted rate
     wanted_fps: int = 0
-    lowest_fps: float = 0.0
+    lowest_fps: Optional[float] = None       # None = nothing measured yet; 0 is a picture that stood still
     lowest_kbps: int = 0                     # the encoder had to go down to this
     wanted_kbps: int = 0
     longest_delay_ms: float = 0.0
-    interruptions: int = 0                   # the picture was gone, and nobody had asked for that
+    interruptions: int = 0                   # the picture ended without a word from this PC
     routes: Tuple[str, ...] = ()
     last: Stats = field(default_factory=Stats)
     fps_sum: float = 0.0
@@ -91,7 +91,7 @@ class History:
         if early:
             return
         self.slow += seconds if stats.fps < 0.9 * wanted_fps else 0.0
-        self.lowest_fps = min(self.lowest_fps or stats.fps, stats.fps)
+        self.lowest_fps = stats.fps if self.lowest_fps is None else min(self.lowest_fps, stats.fps)
         self.lowest_kbps = min(self.lowest_kbps or kbps, kbps) if kbps else self.lowest_kbps
         self.longest_delay_ms = max(self.longest_delay_ms, stats.delay_ms)
 

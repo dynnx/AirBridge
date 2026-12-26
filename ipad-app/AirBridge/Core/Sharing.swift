@@ -469,9 +469,10 @@ final class Sharing {
 
     /// The same rules as on the PC (share.py), so that a file can go there and back again.
     static func safeName(_ given: String) -> String {
-        let last = given.split(omittingEmptySubsequences: false) { $0 == "/" || $0 == "\\" }.last.map(String.init) ?? ""
+        // By scalar: a "/" with something invisible after it is another Character, and would get through as a "/".
+        let last = given.unicodeScalars.split(omittingEmptySubsequences: false) { $0 == "/" || $0 == "\\" }.last
         var clean = String.UnicodeScalarView()
-        for scalar in last.unicodeScalars {
+        for scalar in last ?? "".unicodeScalars[...] {
             switch scalar {
             case "\t", "\r", "\n": clean.append(" ")
             case "<", ">", ":", "\"", "|", "?", "*": clean.append("_")
@@ -506,6 +507,8 @@ final class Sharing {
 
     /// Gives a finished file its name, with a number if there is one already. Nothing is ever replaced.
     static func place(_ file: URL, in folder: URL, as name: String) throws -> URL {
+        // Whatever the name was made of: a file never lands anywhere else.
+        guard !name.unicodeScalars.contains("/"), name != "..", name != "." else { throw CocoaError(.fileWriteInvalidFileName) }
         var stem = name
         var ending = ""
         if let dot = name.lastIndex(of: "."), dot != name.startIndex {

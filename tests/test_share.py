@@ -313,6 +313,52 @@ class Sharing(test_ipad.HubCase):
 
 
 class Direct(unittest.TestCase):
+    def test_a_full_disk_ends_it_for_the_ipad_too(self):
+        sent = []
+        with tempfile.TemporaryDirectory() as folder:
+            one = share.Share(lambda *what: sent.append(what), lambda: Path(folder), lambda *what: None,
+                              lambda *what: None, lambda: None)
+            self.addCleanup(one.close)
+            one.allow("ipad:1", True, True)
+            one.link("ipad:1", True)
+            offer = p.pack_json(p.OFFER, {"id": 2, "kind": "file", "size": 5000, "name": "a"})[p.HEADER.size:]
+            one.message("ipad:1", Message(p.OFFER, 0, 0, offer))
+            end = time.monotonic() + 5
+            while not one._peer("ipad:1").receiving and time.monotonic() < end:
+                time.sleep(0.01)
+            receiving = one._peer("ipad:1").receiving[True]
+            receiving.target.close()
+            full = mock.Mock()
+            full.write.side_effect = full.close.side_effect = OSError(28, "No space left on device")
+            receiving.target = full
+            one.message("ipad:1", Message(p.CHUNK, 0, 0, struct.pack("<I", 2) + b"x" * 1024))
+            while one.view("ipad:1")[0].state != "failed" and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertEqual(one.view("ipad:1")[0].state, "failed")
+            self.assertEqual(list(Path(folder).iterdir()), [])
+            self.assertEqual([data[4] for _, data, _ in sent].count(p.CANCEL), 1)
+
+    def test_a_slow_drive_does_not_end_the_others(self):
+        """What came meanwhile waits in the line; only silence of the other side counts."""
+        now = [0.0]
+        with tempfile.TemporaryDirectory() as folder:
+            one = share.Share(lambda *what: None, lambda: Path(folder), lambda *what: None, lambda *what: None,
+                              lambda: None, clock=lambda: now[0])
+            self.addCleanup(one.close)
+            one.allow("ipad:1", True, True)
+            one.link("ipad:1", True)
+            offer = p.pack_json(p.OFFER, {"id": 2, "kind": "file", "size": 5000, "name": "a"})[p.HEADER.size:]
+            one.message("ipad:1", Message(p.OFFER, 0, 0, offer))
+            end = time.monotonic() + 5
+            while not one.view("ipad:1") and time.monotonic() < end:
+                time.sleep(0.01)
+
+            def slow():
+                now[0] += share.PATIENCE + 30
+            one._jobs.put(slow)
+            time.sleep(1.3)
+            self.assertEqual(one.view("ipad:1")[0].state, "running")
+
     def test_progress_is_not_told_for_every_piece(self):
         told, sent = [], []
         with tempfile.TemporaryDirectory() as folder:

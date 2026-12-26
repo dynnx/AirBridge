@@ -334,6 +334,18 @@
       {
         "from": "~$draft.docx",
         "to": "~$draft.docx"
+      },
+      {
+        "from": "/‍../‍Library/‍evil.plist",
+        "to": "evil.plist"
+      },
+      {
+        "from": "a/́b.txt",
+        "to": "́b.txt"
+      },
+      {
+        "from": "..\\️..\\‍x.dll",
+        "to": "x.dll"
       }
     ]
   }

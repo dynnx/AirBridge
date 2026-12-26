@@ -1125,6 +1125,29 @@ class ManagerTest(unittest.TestCase):
         self.expect(id, LIVE)
         self.assertEqual(self.manager.view(id).detail, "")
 
+    def test_a_tv_that_ends_sessions_with_sound_gets_the_picture_alone(self):
+        """Some time after the start, so the sender's own second try is over."""
+        id = "tv:192.168.1.50"
+        for message in ("the Apple TV stopped responding", "the Apple TV closed the connection"):
+            with self.subTest(message), mock.patch.object(sessions, "RETRIES", (0.05, 0.05, 0.05)):
+                self.start(tv(sound=True))
+                self.manager.connect(id)
+                self.expect(id, LIVE)
+                count = len(self.pc.senders)
+                self.pc.senders[-1].on_state("error", message)
+                self.assertTrue(wait_for(lambda: len(self.pc.senders) == count + 1))
+                self.expect(id, LIVE)
+                sender = self.pc.senders[-1]
+                self.assertFalse(sender.settings.sound)
+                sender.on_stats(StreamStats(fps=60))
+                self.assertEqual(self.manager.view(id).detail, "The TV did not accept the sound.")
+                time.sleep(0.2)
+                self.assertEqual(len(self.pc.senders), count + 1)      # and it stays that way
+                self.manager.update(id, sound=False)
+                self.manager.update(id, sound=True)                    # the person wants another try
+                self.assertTrue(wait_for(lambda: self.pc.senders[-1].settings.sound))
+                self.manager.disconnect(id)
+
     def test_a_tv_that_never_answered_is_not_tried_again(self):
         self.start(tv())
         with mock.patch.object(FakeTvSender, "run",

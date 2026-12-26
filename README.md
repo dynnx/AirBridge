@@ -172,6 +172,7 @@ on an Apple TV. All on one PC.
 **Not tested yet, or not enough:**
 
 - On a real iPad: touch, Apple Pencil, sound, the cable, and switching between cable and Wi-Fi. They pass tests with a stand-in iPad.
+- On real devices at all: the shared clipboard, files between the PC and the iPad, and the sound on an Apple TV
 - Other iPads: older ones, 120 Hz ones, and iPadOS versions other than the newest
 - Several real devices at once
 - Intel graphics, PCs with only an AMD card, laptops with two graphics cards, and Windows 10

@@ -243,6 +243,7 @@ class MirrorSender:
         capture: Optional[CaptureLike] = None
         stream: Optional[MirrorStream] = None
         listener: Optional[threading.Thread] = None
+        pump: Optional[threading.Thread] = None
         control = self._new_control(credentials, self.settings.own_clock, sound)
         self._pump_error = None
         streaming_since = 0.0
@@ -302,6 +303,8 @@ class MirrorSender:
             if stream is not None:
                 stream.close()
             await control.close()
+            if pump is not None:                            # its last words must not end the session after this one
+                await asyncio.to_thread(pump.join, 2.0)
 
     def _new_control(self, credentials: str, own_clock: bool, sound: bool = False) -> MirrorControl:
         return MirrorControl(self.host, credentials, load_password(self.host),

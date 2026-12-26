@@ -298,7 +298,11 @@ class MirrorControl:
         if not audio.takes_sound(self.receiver_info):
             self._log("no sound: the receiver does not list the format")
             return
-        sound = audio.SoundStream(self.conn.local_ip, self.conn.remote_ip, self.clock)
+        try:
+            sound = audio.SoundStream(self.conn.local_ip, self.conn.remote_ip, self.clock)
+        except OSError as exc:
+            self._log(f"no sound: {type(exc).__name__}: {exc}")
+            return
         try:
             self.sound_asked = True
             resp = await self.request("SETUP", body={"streams": [audio.describe(

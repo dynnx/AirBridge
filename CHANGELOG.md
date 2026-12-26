@@ -7,7 +7,7 @@
 - Shared clipboard, for text and pictures, and files in both directions between the PC and the iPad app. Off until you
   switch it on for an iPad, with one switch per direction on the PC and one in the app. Needs the new version on both sides
 - **Experimental:** the PC's sound on an Apple TV, switched on per TV. It has never been tried on a real one: if the TV does
-  not accept it, the picture goes on without
+  not accept it, or keeps ending the picture because of it, the picture goes on without
 - *Check my setup* can sum up how the picture ran: speed, delay, interruptions and graphics card, without names or addresses,
   for you to post on GitHub if you like
 - Seven more languages in both apps: Italian, Portuguese (Brazil), Dutch, Polish, Japanese, Korean and Simplified Chinese.

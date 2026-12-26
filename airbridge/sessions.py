@@ -444,6 +444,7 @@ class Run:
         self.failures = 0
         self.retry_at = 0.0
         self.plan: Optional[Plan] = None
+        self.no_sound = False                # a TV: its sessions with sound ended early, so it gets the picture alone
         self.picture: Any = None             # counts towards MAX_PICTURES
         self.source: Optional[Source] = None
         self.window = ""                     # Device.window the source was found with
@@ -1044,11 +1045,16 @@ class DeviceManager:
         """Decide whether to try again by itself, and how the person hears about it."""
         problem = explain(error, device.name)
         log.warning("%s: %s", run.id, error)
+        plan = run.plan
         self._drop_sender(run)
         with self._lock:
             if run.epoch != epoch or not run.wanted:
                 return
             now = time.monotonic()
+            if (plan is not None and plan.sound and run.live_since > 0 and run.steady_since > 0
+                    and now - run.steady_since < STEADY and problem.kind != model.ERR_ENCODER):
+                # Sound may be why, whatever the TV says, even that somebody there ended it.  Once more without.
+                run.no_sound = problem.retry = True
             if now - run.changed_at < 3.0 and problem.retry:
                 run.changed_at = -100.0              # its screen changed size under it: just start again
                 self._kick(run)
@@ -1223,6 +1229,10 @@ class DeviceManager:
         self._reserve(run, picture)
         if not self._wanted(run, epoch):
             raise NoLongerWanted("stopped")
+        if not device.sound:
+            run.no_sound = False                     # switched on again, it gets another chance
+        elif run.no_sound:
+            plan = replace(plan, sound=False)
         old = run.plan
         if run.sender is not None and old is not None:
             if replace(plan, bitrate_kbps=0) == replace(old, bitrate_kbps=0):
@@ -1291,7 +1301,7 @@ class DeviceManager:
                 return
             device = self._device(run.id)
             injector = run.injector if state != "streaming" else None
-            if state != "streaming" and run.state == LIVE:
+            if state != "streaming" and run.state == LIVE:      # also when the app on the iPad was closed
                 run.history.interruptions += 1
             if state == "streaming":
                 now = time.monotonic()
@@ -1333,7 +1343,7 @@ class DeviceManager:
                 return
             spec = run.plan.spec
             if run.state == LIVE:
-                refused = getattr(stats, "sound", "") == "refused"
+                refused = getattr(stats, "sound", "") == "refused" or run.no_sound
                 run.detail = tr("The TV did not accept the sound.") if refused else ""
             run.kbps = int(getattr(stats, "encoder_bitrate_kbps", 0) or 0)
             run.stats = Stats(fps=stats.fps, mbps=stats.bitrate_kbps / 1000, delay_ms=stats.latency_ms,

@@ -8,9 +8,10 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
-from typing import Optional
+import threading
+from typing import Optional, Tuple
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QSize, QTimer, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QImageReader
 
 log = logging.getLogger("airbridge")
@@ -104,7 +105,7 @@ def picture(data: bytes) -> QImage:
 
 class Clipboard(QObject):
     """Connects Windows' clipboard with the manager.  Lives on the window's thread."""
-    _came = Signal(str, bytes)
+    _came = Signal()
 
     def __init__(self, manager, marks=None, parent=None) -> None:
         super().__init__(parent)
@@ -119,13 +120,28 @@ class Clipboard(QObject):
         self._timer.setInterval(SETTLE_MS)
         self._timer.timeout.connect(self._read)
         self._clipboard.dataChanged.connect(self._changed)
-        self._came.connect(self._put)
-        manager.on_clipboard = self._came.emit       # from another thread; Qt carries it over to this one
+        self._came.connect(self._put, Qt.QueuedConnection)
+        self._newest: Optional[Tuple[str, bytes]] = None
+        self._guard = threading.Lock()
+        manager.on_clipboard = self._bring
 
     def close(self) -> None:
         self._timer.stop()
         self._clipboard.dataChanged.disconnect(self._changed)
         self.manager.on_clipboard = lambda kind, data: None
+
+    def _bring(self, kind: str, data: bytes) -> None:
+        """From another thread; Qt carries it over to this one.  Many at once are one: only the last counts."""
+        with self._guard:
+            first, self._newest = self._newest is None, (kind, data)
+        if first:
+            self._came.emit()
+
+    def _put(self) -> None:
+        with self._guard:
+            newest, self._newest = self._newest, None
+        if newest is not None:
+            self._put_now(*newest)
 
     def _changed(self) -> None:
         self._timer.start()
@@ -148,13 +164,13 @@ class Clipboard(QObject):
         if text:
             if text == self._own_text:
                 return
-            self._own_text = ""
+            self._own_text, self._own_image = "", QImage()
             self.manager.copied("text", lambda: text[:LONGEST_TEXT + 1].encode("utf-8", "replace"))
         elif not image.isNull() and image != self._own_image:
-            self._own_image = QImage()
+            self._own_text, self._own_image = "", QImage()
             self.manager.copied("image", lambda: png(image))
 
-    def _put(self, kind: str, data: bytes) -> None:
+    def _put_now(self, kind: str, data: bytes) -> None:
         try:
             if kind == "text":
                 text = data.decode("utf-8", "replace").replace("\0", "").replace("\r\n", "\n")

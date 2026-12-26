@@ -18,7 +18,8 @@ from airbridge.ipad import protocol as p  # noqa: E402
 # names of files as they may arrive, and what both sides store them as
 NAMES = ["Notes.txt", "../../Windows/win.ini", "C:\\Users\\x\\a.txt", "..", "", "CON.txt", "com1", "a:b?.png", "end. . ",
          "photo\u202egnp.exe", "two\nlines.txt", "Zoë – 日本語.pdf", "shortcut.LNK", "desktop.ini", ".hidden",
-         "x" * 300 + ".jpeg", "語" * 100 + ".png", "a.b.c", "tab\there", "~$draft.docx"]
+         "x" * 300 + ".jpeg", "語" * 100 + ".png", "a.b.c", "tab\there", "~$draft.docx",
+         "/\u200d../\u200dLibrary/\u200devil.plist", "a/\u0301b.txt", "..\\\ufe0f..\\\u200dx.dll"]
 
 
 class _NoWriter:

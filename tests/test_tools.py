@@ -298,6 +298,10 @@ class Report(unittest.TestCase):
                        "9 ms on average, 88 ms at worst", "30 Mbit/s wanted, 9 at the lowest", "Iris", "sound"):
             self.assertIn(useful, made)
         self.assertIn("Nothing was shown", report.how_it_runs(app, views[2:]))
+        frozen = History()
+        for fps in (60, 60, 60, 60, 0, 0, 60):
+            frozen.add(1.0, dataclasses.replace(good, fps=fps), 60, 0, 30000, "")
+        self.assertEqual(frozen.lowest_fps, 0)
 
     def test_works_when_everything_else_is_broken(self):
         broken = types.ModuleType("airbridge.encoders")

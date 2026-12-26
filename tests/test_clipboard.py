@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ.setdefault("AIRBRIDGE_HOME", tempfile.mkdtemp(prefix="airbridge-test-"))
@@ -90,6 +91,24 @@ class Copying(unittest.TestCase):
         self.assertEqual(self.manager.sent, [])
         self.copy("next")
         self.assertEqual(self.manager.sent, [("text", b"next")])
+
+    def test_the_same_text_copied_later_is_a_new_copy(self):
+        self.manager.on_clipboard("text", b"A")
+        self.settle()
+        picture = QImage(4, 4, QImage.Format_RGB32)
+        picture.fill(0x123456)
+        app.clipboard().setImage(picture)
+        self.settle()
+        self.copy("A")
+        self.assertEqual([kind for kind, _ in self.manager.sent], ["image", "text"])
+
+    def test_a_flood_from_an_ipad_shows_only_the_newest(self):
+        puts = []
+        with mock.patch.object(self.clipboard, "_put_now", side_effect=lambda *what: puts.append(what)):
+            for number in range(500):
+                self.manager.on_clipboard("text", str(number).encode())
+            self.settle()
+        self.assertEqual(puts, [("text", b"499")])
 
     def test_a_picture_that_is_none(self):
         app.clipboard().setText("before")

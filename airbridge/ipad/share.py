@@ -228,8 +228,12 @@ class Share:
                 job = lambda: None                   # noqa: E731
             if job is None:
                 break
+            began = self._clock()
             try:
-                job()
+                try:
+                    job()
+                finally:
+                    self._forgive(self._clock() - began)
                 if self._clock() - checked >= 1.0:
                     checked = self._clock()
                     self._give_up()
@@ -237,6 +241,13 @@ class Share:
                 self._log(f"sharing failed: {type(exc).__name__}: {exc}")
         for device_id in list(self._peers):
             self._link(device_id, False)
+
+    def _forgive(self, seconds: float) -> None:
+        """A slow drive held this thread up, and what the others sent meanwhile is still in the line."""
+        if seconds > 1.0:
+            for peer in self._peers.values():
+                for moving in (*peer.sending.values(), *peer.receiving.values()):
+                    moving.moved += seconds
 
     def _peer(self, device_id: str) -> _Peer:
         return self._peers.setdefault(device_id, _Peer())
@@ -305,7 +316,10 @@ class Share:
     @staticmethod
     def _discard(receiving: _Receiving) -> None:
         if not isinstance(receiving.target, bytearray):
-            receiving.target.close()
+            try:
+                receiving.target.close()
+            except OSError:                          # a full disk: it still had something to write
+                pass
         if receiving.path is not None:
             try:
                 receiving.path.unlink(missing_ok=True)
@@ -371,7 +385,7 @@ class Share:
         for path in paths:
             number = self._new_number()
             entry = Transfer(number, path.name or str(path), True, 0, 0, "waiting", "")
-            reason = ("off" if not (peer.out and peer.accepts) else "lost" if not peer.up else
+            reason = ("lost" if not peer.up else "off" if not (peer.out and peer.accepts) else
                       "many" if len(peer.files) >= AT_ONCE else "")
             if not reason:
                 try:

@@ -495,6 +495,13 @@ class Sessions(unittest.TestCase):
                 self.assertNotIn("error", self.states)
                 sender.stop()
 
+    def test_no_free_port_keeps_the_picture(self):
+        with mock.patch.object(session.audio, "SoundStream", side_effect=OSError("no buffer space")):
+            tv = FakeTv()
+            self.run_against(tv)
+            self.wait(lambda: self.stats and self.stats[-1].frames_total > 40 and self.stats[-1].sound == "refused")
+        self.assertNotIn("error", self.states)
+
     def test_no_recording_keeps_the_picture(self):
         def broken():
             raise OSError("no sound card")

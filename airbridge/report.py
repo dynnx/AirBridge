@@ -230,7 +230,7 @@ def _run_lines(view: DeviceView, scrub: Scrubber) -> List[str]:
              f"{int(last.width)}x{int(last.height)} {_inline(scrub(last.codec))} "
              f"by {_inline(scrub(last.encoder)) or 'unknown'}, over {_inline(' and '.join(run.routes)) or 'unknown'}",
              f"  - ran for {_long(run.seconds)}, interruptions: {run.interruptions}",
-             f"  - {run.fps:.1f} of {run.wanted_fps} pictures/s on average, {run.lowest_fps:.0f} in the worst second; "
+             f"  - {run.fps:.1f} of {run.wanted_fps} pictures/s on average, {run.lowest_fps or 0:.0f} in the worst second; "
              f"{_long(run.slow)} below nine tenths",
              f"  - {run.delay_ms:.0f} ms on average, {run.longest_delay_ms:.0f} ms at worst "
              + ("(from capture to shown, as the screen reports it)" if device.kind == IPAD else
