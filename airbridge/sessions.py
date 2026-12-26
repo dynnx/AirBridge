@@ -288,6 +288,11 @@ class Parts:
         from airbridge.ipad import links
         return [link.address for link in links.current_links()]
 
+    def share(self, **arguments) -> Any:
+        from airbridge.ipad.share import Share
+        from airbridge.paths import received_folder
+        return Share(folder=received_folder, **arguments)
+
     def injector(self, rect, log) -> Any:
         from airbridge.control import Injector
         return Injector(rect, log)
@@ -455,6 +460,7 @@ class Run:
         self.new_size: Optional[Tuple[int, int]] = None
         self.size_at = 0.0
         self.told: Optional[dict] = None                     # STATE sent last
+        self.shared: Optional[Tuple[bool, bool]] = None      # what Share was told last
 
 
 class _HubEvents:
@@ -477,6 +483,12 @@ class _HubEvents:
 
     def paired(self, device_id: str, presence: Any, secret: bytes) -> None:
         self._manager._paired(device_id, presence, secret)
+
+    def share(self, device_id: str, message: Any) -> bool:
+        return self._manager.share.message(device_id, message)
+
+    def share_link(self, device_id: str, up: bool) -> None:
+        self._manager.share.link(device_id, up)
 
 
 class DeviceManager:
@@ -506,10 +518,17 @@ class DeviceManager:
         self._thread: Optional[threading.Thread] = None
         self._changed = self._presence_due = self._unsaved = False
         self._messages: List[str] = []
+        self._arrived: Dict[str, List[str]] = {}             # names of files from iPads, to be told together
+        self.on_clipboard: Callable[[str, bytes], None] = lambda kind, data: None    # "text" | "image" from an iPad
+        self.share = self._parts.share(send=self._send_share, clip=self._clip_came, arrived=self._file_came,
+                                       changed=self._notify, log=lambda message: log.info("%s", message))
 
     # ================================================================== asked by the window
     def start_services(self) -> None:
         """Begin looking for devices and connect those that are ready."""
+        for device in list(self.app.devices):
+            if device.kind == IPAD:
+                self._match_sharing(device.id)
         with self._lock:
             if self._thread is not None or self._closing:
                 return
@@ -548,6 +567,7 @@ class DeviceManager:
                 hub.stop()
             except Exception:  # noqa: BLE001
                 log.exception("the connection to iPads did not end properly")
+        self.share.close()
         self._wake.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
@@ -647,6 +667,8 @@ class DeviceManager:
             injector = run.injector if run is not None and good.get("touch") is False else None
         if run is not None:
             self._let_go(run, injector)
+        if device.kind == IPAD:
+            self._match_sharing(device_id)
         self._notify(save=True)
 
     def forget(self, device_id: str) -> None:
@@ -660,7 +682,11 @@ class DeviceManager:
                 return
             self.app.devices = [d for d in self.app.devices if d.id != device_id]
             self._secrets.pop(device_id, None)
+            self._arrived.pop(device_id, None)
+            self.share.forget(device_id)
             run = self._runs.get(device_id)
+            if run is not None:
+                run.shared = None
             if run is not None and run.thread is None:
                 del self._runs[device_id]                    # otherwise its worker does it at the end
         if device.kind == TV:
@@ -675,6 +701,56 @@ class DeviceManager:
                 forget(device_id)
         self._save()
         self._notify()
+
+    # ---- clipboard and files
+    def send_files(self, device_id: str, paths: List[str]) -> None:
+        self.share.send_files(device_id, paths)
+
+    def cancel_transfer(self, device_id: str, number: int) -> None:
+        self.share.cancel(device_id, number)
+
+    def clear_transfers(self, device_id: str) -> None:
+        self.share.clear(device_id)
+
+    def _clipboard_goes_to(self) -> List[str]:
+        with self._lock:
+            return [d.id for d in self.app.devices if d.kind == IPAD and d.share_out and d.id in self._runs
+                    and self._runs[d.id].wanted and self._runs[d.id].state == LIVE and not self._runs[d.id].paused]
+
+    def wants_clipboard(self) -> bool:
+        """Whether something that is copied now goes anywhere: only then is the clipboard read at all."""
+        return bool(self._clipboard_goes_to())
+
+    def copied(self, kind: str, make: Callable[[], bytes]) -> None:
+        """Something was copied on this PC.  ``make`` gives UTF-8 text or a PNG, on another thread."""
+        for device_id in self._clipboard_goes_to():
+            self.share.send_clip(device_id, kind, make)
+
+    def _send_share(self, device_id: str, message: bytes, bulk: bool) -> None:
+        hub = self._hub
+        if hub is not None:
+            hub.send_share(device_id, message, bulk)
+
+    def _clip_came(self, device_id: str, kind: str, data: bytes) -> None:
+        with self._lock:
+            device = self._device(device_id)
+            allowed = device is not None and device.share_in
+        if allowed:
+            self.on_clipboard(kind, data)
+
+    def _file_came(self, device_id: str, path: Any) -> None:
+        with self._lock:
+            self._arrived.setdefault(device_id, []).append(path.name)
+
+    def _match_sharing(self, device_id: str) -> None:
+        """Tell the Share about the switches, before anything else can happen with this iPad."""
+        with self._lock:
+            device, run = self._device(device_id), self._run(device_id)
+            wanted = (device.share_out, device.share_in) if device is not None else (False, False)
+            if run.shared == wanted:
+                return
+            run.shared = wanted
+            self.share.allow(device_id, *wanted)
 
     def pair_ipad(self, found_id: str) -> Any:
         if self._hub is None:
@@ -791,6 +867,8 @@ class DeviceManager:
                   device.kind != TV or self._tv_paired.get(device.address, True))
         view = DeviceView(device, paired=paired)
         presence = run.presence if run is not None else None
+        view.can_share = bool(getattr(presence, "share", 0)) and not getattr(presence, "old", False)
+        view.transfers = self.share.view(device.id) if device.kind == IPAD else ()
         if run is not None and run.wanted:
             view.state, view.detail, view.route = run.state, run.detail, run.route
             view.stats, view.live_since = run.stats, run.live_since
@@ -1404,13 +1482,15 @@ class DeviceManager:
             if old is not None:
                 # Its id is no secret, so this may be another device that uses it: what the person allowed
                 # the first one, and showed it, has to be chosen again.
-                device = replace(device, touch=False, sound=False, show=EXTEND, window="")
+                device = replace(device, touch=False, sound=False, show=EXTEND, window="",
+                                 share_out=False, share_in=False)
             self._put(self._with_presence(replace(device, secret=sealed), presence))
             self._secrets[device_id] = secret
             run = self._run(device_id)
             run.error, run.hold = None, False
             run.auto_due = old is None or run.unknown
             run.unknown = False
+        self._match_sharing(device_id)
         self._save()                                 # at once: the iPad has stored its half
         if presence.route == "Cable":                # there only the iPad asks, and nobody may be at this PC
             self._message(tr("{name} was paired over the cable. If that was not you, forget it.",
@@ -1592,7 +1672,7 @@ class DeviceManager:
                     continue
                 title = run.source.title if run.wanted and run.source is not None else ""
                 state = {"live": run.wanted and run.state == LIVE, "show": device.show, "touch": device.touch,
-                         "sound": device.sound, "title": title}
+                         "sound": device.sound, "title": title, "accepts": device.share_in}
                 if state != run.told:
                     run.told = state
                     news.append((run.id, state))
@@ -1603,6 +1683,12 @@ class DeviceManager:
         if self._unsaved:
             self._save()
         with self._lock:
+            for device_id, names in self._arrived.items():
+                self._messages.append(
+                    tr("{file} from {name} is in Downloads.", file=names[0], name=self._name(device_id))
+                    if len(names) == 1 else
+                    tr("{count} files from {name} are in Downloads.", count=len(names), name=self._name(device_id)))
+            self._arrived = {}
             messages, self._messages = self._messages, []
             changed, self._changed = self._changed, False
         for text in messages:

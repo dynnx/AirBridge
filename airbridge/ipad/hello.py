@@ -9,7 +9,7 @@ from typing import Any
 
 from airbridge import __version__
 from airbridge.ipad.channel import Message, ProtocolError
-from airbridge.ipad.protocol import HELLO, VERSION, pack_json
+from airbridge.ipad.protocol import HELLO, SHARE, VERSION, pack_json
 
 _ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SMALLEST, LARGEST = 64, 8192         # pixels
@@ -79,6 +79,7 @@ class Hello:
     hevc: bool
     app: str
     address: str
+    share: int = 0                           # can take part in the clipboard and files
 
 
 def read(message: Message) -> Hello:
@@ -93,8 +94,9 @@ def read(message: Message) -> Hello:
         version, identity, clean(value.get("name")) or "iPad", _MODEL.get(code, "iPad"),
         whole(value.get("width"), SMALLEST, LARGEST, 0), whole(value.get("height"), SMALLEST, LARGEST, 0),
         whole(value.get("fps"), 24, 240, 60), value.get("hevc") is True, clean(value.get("app"), 16),
-        address(value.get("address")))
+        address(value.get("address")), whole(value.get("share"), 0, 99, 0))
 
 
 def ours(pc_id: str, pc_name: str) -> bytes:
-    return pack_json(HELLO, {"v": VERSION, "app": __version__, "id": pc_id, "name": clean(pc_name) or "PC"})
+    return pack_json(HELLO, {"v": VERSION, "app": __version__, "id": pc_id, "name": clean(pc_name) or "PC",
+                             "share": SHARE})

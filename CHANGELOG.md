@@ -2,6 +2,11 @@
 
 ## Not published yet
 
+**New**
+
+- Shared clipboard, for text and pictures, and files in both directions between the PC and the iPad app. Off until you
+  switch it on for an iPad, with one switch per direction on the PC and one in the app. Needs the new version on both sides
+
 **Safer** (after going through pairing, input and updates as an attacker would)
 
 - An iPad that is paired again has to be allowed again to control the PC. Before, another iPad that used the

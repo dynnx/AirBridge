@@ -14,10 +14,13 @@ final class LinkEngine {
         var problem: String?
         var onHotspot: Bool = false
         var hasWiFi: Bool = true
+        var transfers: [AppModel.Transfer] = []
     }
 
     /// Set once, before `prepare`.
     var onChange: (@MainActor (Snapshot) -> Void)?
+    /// Something a PC sent for the clipboard.
+    var onClip: (@MainActor (Sharing.Kind, Data) -> Void)?
 
     static let version = 2
 
@@ -31,6 +34,7 @@ final class LinkEngine {
         // only for pairing over the cable
         var asksAs: String?                             // the PC's name; the person has not been asked yet
         var approved: Bool = false                      // the person said yes
+        var sharing: Sharing?                           // with a PC that knows about the clipboard and files
 
         init(_ channel: Channel) { self.channel = channel }
     }
@@ -43,6 +47,7 @@ final class LinkEngine {
         var title: String = ""
         var touch: Bool = false
         var sound: Bool = false
+        var takes: Bool = false                         // the clipboard and files from here
     }
 
     private struct Picture {
@@ -80,6 +85,10 @@ final class LinkEngine {
     private var failedAttempts: Int = 0
     private var usedCodes: Set<String> = []             // since the pairing screen was opened
     private var cableRefused: Bool = false              // the person said no: no more questions from the cable
+
+    private var takesShared: Bool = false               // the person's switch for what PCs send
+    private var transfers: [AppModel.Transfer] = []
+    private var shareNumber: Int = 0                    // one for each connection that shares
 
     private var listenProblem: String?
     private var notice: String?                         // something else the person should know
@@ -202,6 +211,38 @@ final class LinkEngine {
         }
     }
 
+    func setTakesShared(_ on: Bool) {
+        queue.async { [self] in
+            self.takesShared = on
+            for link in self.links { link.sharing?.allow(on) }
+        }
+    }
+
+    /// To the PC whose picture is shown.
+    func share(_ kind: Sharing.Kind, name: String, _ source: Sharing.Source) {
+        queue.async { [self] in
+            if let id = self.picture?.pcID, self.pcs[id]?.takes == true, let sharing = self.bestLink(of: id)?.sharing {
+                sharing.offer(kind, name: name, source)
+            } else if case .file(let copy) = source {
+                try? FileManager.default.removeItem(at: copy)
+            }
+        }
+    }
+
+    func cancel(_ transfer: AppModel.Transfer) {
+        queue.async { [self] in
+            self.links.first { $0.channel === transfer.channel }?.sharing?.cancel(transfer.item.id)
+        }
+    }
+
+    func clearTransfers() {
+        queue.async { [self] in
+            self.transfers.removeAll { $0.item.isOver }
+            for link in self.links { link.sharing?.clear() }
+            self.publish()
+        }
+    }
+
     func forget(_ pcID: String) {
         queue.async { [self] in
             if self.picture?.pcID == pcID { self.endPicture() }
@@ -277,13 +318,15 @@ final class LinkEngine {
         if let picture = picture, picture.visible, let pc = pcs[picture.pcID] {
             new.live = AppModel.LiveState(pcName: pc.name, show: pc.show, title: pc.title, touchAllowed: pc.touch,
                                           sound: pc.sound, width: picture.width, height: picture.height,
-                                          paused: picture.paused)
+                                          paused: picture.paused, canShare: bestLink(of: picture.pcID)?.sharing != nil,
+                                          takesFromHere: pc.takes)
         }
         new.pairing = pairing
         let lines: [String] = [notice, listenProblem].compactMap { $0 }
         new.problem = lines.isEmpty ? nil : lines.joined(separator: "\n")
         new.onHotspot = onHotspot
         new.hasWiFi = hasWiFi
+        new.transfers = transfers
         guard new != last else { return }
         last = new
         let result: Snapshot = new
@@ -343,6 +386,7 @@ final class LinkEngine {
             } else if link.pcID == nil && age > 10 * second {
                 isDead = true                           // came in but did not prove who it is
             }
+            link.sharing?.tick()
             if isDead {
                 link.channel.end()
             } else if link.saidHello && now + second / 10 > link.channel.lastSent + second {
@@ -413,7 +457,7 @@ final class LinkEngine {
             "v": LinkEngine.version, "app": DeviceInfo.appVersion, "id": appID, "name": name,
             "model": DeviceInfo.modelIdentifier, "width": width > 0 ? width : 2360,
             "height": height > 0 ? height : 1640, "fps": fps, "hevc": DeviceInfo.supportsHEVC,
-            "address": DeviceInfo.wifiAddress(),
+            "address": DeviceInfo.wifiAddress(), "share": 1,
         ]
         link.channel.send(Message(MessageType.hello, json: hello))
     }
@@ -440,6 +484,7 @@ final class LinkEngine {
 
     private func ended(_ link: Link) {
         links.removeAll { $0 === link }
+        link.sharing?.close()
         link.asksAs = nil
         if pairingLink === link { pairingEnded(link) }
         if pictureLink === link {
@@ -477,6 +522,8 @@ final class LinkEngine {
         case MessageType.config: configure(message.payload, from: pcID, on: link)
         case MessageType.state: changeState(message.json, of: pcID)
         case MessageType.end: pictureEnded(message.json, of: pcID, on: link)
+        case ShareType.all:
+            if let sharing = link.sharing, !sharing.received(message.type, message.payload) { link.channel.end() }
         default: break
         }
     }
@@ -516,9 +563,35 @@ final class LinkEngine {
                 $0 !== link && $0.pcID == id && !isPairing($0) && $0.channel.isCable == link.channel.isCable
             }
             for old in older { old.channel.end() }
+            if version == LinkEngine.version && ((hello["share"] as? NSNumber)?.intValue ?? 0) >= 1 { share(on: link) }
             publish()
         }
     }
+
+    /// Both sides know about the clipboard and files.
+    private func share(on link: Link) {
+        shareNumber += 1
+        let number: Int = shareNumber
+        let channel: Channel = link.channel
+        link.sharing = Sharing(on: takesShared, folder: LinkEngine.received, send: { [weak self, weak channel] in
+            let message = Message($0, payload: $1)
+            self?.queue.async { channel?.send(message) }
+        }, clip: { [weak self] kind, data in
+            let handler = self?.onClip
+            DispatchQueue.main.async { handler?(kind, data) }
+        }, changed: { [weak self, weak channel] items in
+            self?.queue.async { self?.changed(items, number, channel) }
+        })
+    }
+
+    private func changed(_ items: [Sharing.Item], _ number: Int, _ channel: Channel?) {
+        transfers.removeAll { $0.link == number }
+        transfers += items.map { AppModel.Transfer(link: number, channel: channel, item: $0) }
+        publish()
+    }
+
+    /// The app's folder in the Files app.
+    private static let received: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
 
     /// One harmless line.
     private static func cleanName(_ given: String?) -> String {
@@ -542,6 +615,7 @@ final class LinkEngine {
         if let title = state["title"] as? String { pc.title = title }
         if let touch = state["touch"] as? Bool { pc.touch = touch }
         if let sound = state["sound"] as? Bool { pc.sound = sound }
+        pc.takes = (state["accepts"] as? Bool) ?? false
         pcs[pcID] = pc
         if picture?.pcID == pcID && !pc.sound { audio.stop() }
         publish()

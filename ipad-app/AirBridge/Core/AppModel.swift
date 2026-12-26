@@ -1,6 +1,7 @@
 import AVFoundation
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Everything the views need to know, and everything they can ask for.
 ///
@@ -29,7 +30,22 @@ final class AppModel: ObservableObject {
         var width: Int                              // of the picture, in pixels
         var height: Int
         var paused: Bool
+        var canShare: Bool = false                  // that PC knows about the clipboard and files
+        var takesFromHere: Bool = false             // and was allowed to take them from this iPad
     }
+
+    /// Something from the clipboard or a file on its way.
+    struct Transfer: Identifiable, Equatable {
+        let link: Int                               // counts the connections, because each one counts from the start
+        weak var channel: Channel?
+        var item: Sharing.Item
+
+        var id: String { "\(link)-\(item.id)" }
+
+        static func == (one: Transfer, other: Transfer) -> Bool { one.link == other.link && one.item == other.item }
+    }
+
+    enum ClipboardResult { case sent, empty, concealed }
 
     enum PairingState: Equatable {
         case waiting                                // for a PC to come in
@@ -64,6 +80,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var onHotspot: Bool = false
     @Published private(set) var hasWiFi: Bool = true
     @Published private(set) var deviceName: String
+    @Published private(set) var transfers: [Transfer] = []
+    @Published private(set) var takesShared: Bool = UserDefaults.standard.bool(forKey: "takesShared")
 
     let videoLayer: AVSampleBufferDisplayLayer
 
@@ -79,6 +97,8 @@ final class AppModel: ObservableObject {
         deviceName = name
         engine = LinkEngine(layer: layer, name: name)
         engine.onChange = { [weak self] snapshot in self?.apply(snapshot) }
+        engine.onClip = { AppModel.putInClipboard($0, $1) }
+        engine.setTakesShared(takesShared)
         engine.prepare()
         watchCable()
     }
@@ -128,6 +148,50 @@ final class AppModel: ObservableObject {
 
     func send(_ input: InputEvent) { engine.send(input) }
 
+    // MARK: clipboard and files
+
+    func setTakesShared(_ on: Bool) {
+        takesShared = on
+        UserDefaults.standard.set(on, forKey: "takesShared")
+        engine.setTakesShared(on)
+    }
+
+    /// Only when the person asks for it; iPadOS may ask once more.
+    func sendClipboard() -> ClipboardResult {
+        let board = UIPasteboard.general
+        // the mark password managers put next to a password
+        if board.contains(pasteboardTypes: ["org.nspasteboard.ConcealedType"]) { return .concealed }
+        if board.hasStrings, let text = board.string, !text.isEmpty {
+            engine.share(.text, name: "", .clip { Data(text.utf8) })
+        } else if board.hasImages, let image = board.image {
+            engine.share(.image, name: "", .clip { image.pngData() })
+        } else {
+            return .empty
+        }
+        return .sent
+    }
+
+    /// Copies that belong to the app; they are deleted when they were sent.
+    func sendFiles(_ copies: [URL]) {
+        for copy in copies { engine.share(.file, name: copy.lastPathComponent, .file(copy)) }
+    }
+
+    func cancelTransfer(_ transfer: Transfer) { engine.cancel(transfer) }
+
+    func clearTransfers() { engine.clearTransfers() }
+
+    /// Stays on this iPad: iPadOS would otherwise pass it on to the person's other devices.
+    private static func putInClipboard(_ kind: Sharing.Kind, _ data: Data) {
+        let item: [String: Any]
+        if kind == .text {
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            item = [UTType.utf8PlainText.identifier: text]
+        } else {
+            item = [UTType.png.identifier: data]
+        }
+        UIPasteboard.general.setItems([item], options: [.localOnly: true])
+    }
+
     /// Where the picture is inside a view that shows `videoLayer` over all of `bounds`: without the black bars.
     func pictureRect(in bounds: CGRect) -> CGRect {
         guard let live = liveState, live.width > 0, live.height > 0, bounds.width > 0, bounds.height > 0 else {
@@ -154,6 +218,7 @@ final class AppModel: ObservableObject {
         if problem != new.problem { problem = new.problem }
         if onHotspot != new.onHotspot { onHotspot = new.onHotspot }
         if hasWiFi != new.hasWiFi { hasWiFi = new.hasWiFi }
+        if transfers != new.transfers { transfers = new.transfers }
         let next: Screen
         if new.pairing != nil {
             next = .pairing

@@ -85,7 +85,7 @@ Unknown types are skipped. JSON is UTF-8; unknown fields are ignored. Input payl
 | 16 | HELLO | both | JSON, below |
 | 17 | SECRET | PC | 32 bytes; ABC2 only |
 | 18 | PAIR_OK | both | empty; ABP2 and ABC2 only |
-| 19 | STATE | PC | JSON `{"live": bool, "show": "mirror/extend/window", "touch": bool, "sound": bool, "title": "..."}`; sent on every change. `touch` = input is allowed |
+| 19 | STATE | PC | JSON `{"live": bool, "show": "mirror/extend/window", "touch": bool, "sound": bool, "title": "...", "accepts": bool}`; sent on every change. `touch` = input is allowed, `accepts` = the clipboard and files from the app are |
 | 32 | SHOWN | app | empty; time = capture time of a frame just shown (about 10 a second) |
 | 33 | NEED_KEY | app | empty; the decoder needs a key frame |
 | 34 | SECRET_STORED | app | empty |
@@ -97,6 +97,7 @@ Unknown types are skipped. JSON is UTF-8; unknown fields are ignored. Input payl
 | 40 | KEY | app | u16 USB HID usage (keyboard page 7), u8 1 = down / 0 = up |
 | 41 | TEXT | app | UTF-8 text from the on-screen keyboard |
 | 42 | SIZE | app | JSON `{"width": px, "height": px}`: the iPad was rotated or its window changed |
+| 48 to 52 | OFFER, GOT, CHUNK, CANCEL, ACCEPTS | see below | [clipboard and files](#clipboard-and-files) |
 
 x and y run from 0 to 65535 across the **picture** (not the glass, which may have black bars).
 
@@ -106,12 +107,46 @@ The PC releases everything after 1.5 s without an input message; PING does not c
 "still held", never a second press: the PC makes the typing repeat itself.
 
 HELLO from the app: `{"v": 2, "app": "2.2.0", "id": "<app id>", "name": "...", "model": "iPad15,7",
-"width": 2360, "height": 1640, "fps": 60, "hevc": true, "address": "192.168.1.20"}`
+"width": 2360, "height": 1640, "fps": 60, "hevc": true, "address": "192.168.1.20", "share": 1}`
 (size in pixels as held now; fps = the screen's maximum; address = its Wi-Fi IPv4 address or "").
-HELLO from the PC: `{"v": 2, "app": "2.2.0", "id": "<PC id, 32 hex digits>", "name": "DESKTOP-1"}`.
+HELLO from the PC: `{"v": 2, "app": "2.2.0", "id": "<PC id, 32 hex digits>", "name": "DESKTOP-1", "share": 1}`.
 If `v` differs, the side that is newer says so to the person ("Update AirBridge on the ...") and stays idle.
 
 A connection stays open while the app is open, also without a picture: that is how the PC knows that an iPad
 is ready and how the iPad can ask for a picture. An app may hold connections to several PCs but shows one.
 If both ways exist for the same PC, the cable wins: the PC opens the cable connection, moves the picture to it,
 then closes the Wi-Fi one.
+
+## Clipboard and files
+Newer than the rest of version 2. A side that knows it puts `"share": 1` into its HELLO; the types 48 to 52 are sent only if
+both did, so older versions on either side go on working and never see them. Only on `ABW2` connections, never while pairing.
+
+| Type | Name | From | Payload |
+|---|---|---|---|
+| 48 | OFFER | both | JSON `{"id": n, "kind": "text" / "image" / "file", "size": bytes, "name": "..."}` |
+| 49 | GOT | both | u32 id, u64 bytes received so far |
+| 50 | CHUNK | both | u32 id, then the next 1 to 32,768 bytes |
+| 51 | CANCEL | both | JSON `{"id": n, "reason": "cancelled" / "off" / "too_big" / "busy" / "no_space" / "failed"}` |
+| 52 | ACCEPTS | app | JSON `{"on": bool}`: the person lets PCs send to this iPad; after the PC's HELLO and on every change |
+
+**Two people's yes.** The PC has two switches for each iPad, one per direction, and the app has one for what PCs send. All are
+off at first. The receiver checks its own switch for each OFFER and answers CANCEL "off", whatever the other side believes.
+
+**A transfer.** The sender offers. The receiver answers GOT 0 to accept, or CANCEL. The sender then sends CHUNKs with at most
+131,072 bytes not yet confirmed; the receiver answers each with GOT. GOT with the whole size is sent only once everything is
+stored, and ends the transfer; for a size of 0 that is the first GOT. Either side may send CANCEL at any time. Messages for an
+id that is not (or no longer) under way are skipped. More bytes than offered, or a GOT for bytes that were never sent, cancels it.
+Ids are odd from the PC and even from the app, and only grow on one connection; a lower one is skipped.
+
+**Limits.** Text is UTF-8 of at most 1 MiB, an image a PNG of at most 32 MiB, a file at most 4 GiB. One of
+them from the clipboard and one file at a time in each direction. 60 s without progress cancels. A transfer does not
+survive its connection, also when the cable takes over from Wi-Fi.
+
+**Files.** The name in an OFFER is a suggestion. The receiver keeps only its last part, removes what means something to a file
+system or turns text around, shortens it, and adds a number instead of replacing a file (examples in
+`protocol-vectors.json`). It never opens a file, and the PC marks it as coming from elsewhere.
+
+**Clipboard.** The PC sends a new copy by itself while its picture is on the iPad; the app sends only when the person asks for it.
+Nothing goes out that a password manager marked as private (on Windows `ExcludeClipboardContentFromMonitorProcessing`,
+`Clipboard Viewer Ignore`, and `CanIncludeInClipboardHistory` or `CanUploadToCloudClipboard` with 0; on the iPad
+`org.nspasteboard.ConcealedType`).

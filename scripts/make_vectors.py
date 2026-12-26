@@ -4,14 +4,21 @@
 """
 import hashlib
 import json
+import struct
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from airbridge.ipad import channel, pairing  # noqa: E402
+from airbridge.ipad import channel, pairing, share  # noqa: E402
 from airbridge.ipad import protocol as p  # noqa: E402
+
+
+# names of files as they may arrive, and what both sides store them as
+NAMES = ["Notes.txt", "../../Windows/win.ini", "C:\\Users\\x\\a.txt", "..", "", "CON.txt", "com1", "a:b?.png", "end. . ",
+         "photo\u202egnp.exe", "two\nlines.txt", "Zoë – 日本語.pdf", "shortcut.LNK", "desktop.ini", ".hidden",
+         "x" * 300 + ".jpeg", "語" * 100 + ".png", "a.b.c", "tab\there", "~$draft.docx"]
 
 
 class _NoWriter:
@@ -33,10 +40,10 @@ def records(key: bytes, messages) -> list:
 
 def vectors() -> dict:
     pc_id, app_id = "000102030405060708090a0b0c0d0e0f", "11111111-2222-3333-4444-555555555555"
-    pc_hello = p.pack_json(p.HELLO, {"v": 2, "app": "2.2.0", "id": pc_id, "name": "DESKTOP-1"})
+    pc_hello = p.pack_json(p.HELLO, {"v": 2, "app": "2.2.0", "id": pc_id, "name": "DESKTOP-1", "share": 1})
     app_hello = p.pack_json(p.HELLO, {
         "v": 2, "app": "2.2.0", "id": app_id, "name": "Zoë's iPad", "model": "iPad15,7", "width": 2360,
-        "height": 1640, "fps": 60, "hevc": True, "address": "192.168.1.20"})
+        "height": 1640, "fps": 60, "hevc": True, "address": "192.168.1.20", "share": 1})
     down = [pc_hello, p.pack(p.FRAME, b"\x00\x00\x00\x02\x65\x88", 1234567, p.FLAG_KEY)]
     up = [app_hello, p.pack(p.SHOWN, b"", 1234567)]
 
@@ -83,6 +90,12 @@ def vectors() -> dict:
             "pc_sends_first": (p.MAGIC_CABLE + pc_hello).hex(), "app_sends_first": app_hello.hex(),
             "app_sends_on_yes": p.pack(p.PAIR_OK).hex(), "pc_sends_then": p.pack(p.SECRET, secret).hex(),
             "app_sends_last": p.pack(p.SECRET_STORED).hex()},
+        "sharing": {
+            "offer": {"id": 2, "kind": "file", "size": 5, "name": "Notes.txt"},
+            "accepted": p.pack(p.GOT, struct.pack("<IQ", 2, 0)).hex(),
+            "piece": p.pack(p.CHUNK, struct.pack("<I", 2) + b"hello").hex(),
+            "stored": p.pack(p.GOT, struct.pack("<IQ", 2, 5)).hex(),
+            "names": [{"from": name, "to": share.safe_name(name)} for name in NAMES]},
     }
 
 

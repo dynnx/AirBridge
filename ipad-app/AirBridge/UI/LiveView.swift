@@ -18,6 +18,7 @@ struct LiveView: View {
     @State private var notice: LocalizedStringKey?
     @State private var noticeUse = 0
     @State private var pcName = ""
+    @State private var sharing = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -29,6 +30,8 @@ struct LiveView: View {
             stateOverlay
             controls
         }
+        .onDrop(of: [.data], isTargeted: nil, perform: dropped)
+        .sheet(isPresented: $sharing) { ShareView().environmentObject(model) }
         .ignoresSafeArea()
         .statusBarHidden(true)
         // a hidden home indicator would switch the deferral off, so while touching it is only dimmed
@@ -167,6 +170,11 @@ struct LiveView: View {
                       symbol: fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                       on: false, showsTitle: titles, onPress: held, action: { press(pressFill) })
                 .accessibilityHint(Text("Switches between the whole picture and a picture without black bars"))
+            if model.liveState?.canShare == true {
+                BarButton(title: "Share", symbol: "doc.on.clipboard", on: false,
+                          showsTitle: titles, onPress: held, action: { press(pressShare) })
+                    .accessibilityHint(Text("Sends the clipboard or files to the PC"))
+            }
             Rectangle()
                 .fill(Color(uiColor: .separator))
                 .frame(width: 1, height: 24)
@@ -245,6 +253,23 @@ struct LiveView: View {
     private func pressFill() {
         used()
         fill.toggle()
+    }
+
+    private func pressShare() {
+        used()
+        keyboard = false
+        sharing = true
+    }
+
+    private func dropped(_ providers: [NSItemProvider]) -> Bool {
+        guard model.liveState?.canShare == true else { return false }
+        guard model.liveState?.takesFromHere == true else {
+            show("To send files, allow it for this iPad in AirBridge on the PC")
+            return false
+        }
+        DroppedFiles.copy(providers) { model.sendFiles([$0]) }
+        show("Sending to the PC")
+        return true
     }
 
     private func show(_ text: LocalizedStringKey) {

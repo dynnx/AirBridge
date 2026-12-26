@@ -122,6 +122,9 @@ The Safari page is off until you allow it in *Settings*. [More about it](docs/SA
   Pencil as a Windows pen with pressure and tilt.
 - **Keyboards and trackpads** connected to the iPad control the PC under the same permission. The iPad app also has an on-screen keyboard.
 - **Tap the top of the screen**, or anywhere with three fingers, for the bar with touch, keyboard, sound and disconnect.
+- **Clipboard and files** can go both ways once you switch them on for that iPad on the PC, and in the app for what the PC
+  sends. Copy on the PC and paste on the iPad; use *Share* in the bar for the other way. Files can be dropped on either side and
+  land in *Downloads\AirBridge* or in the *Files* app. What password managers mark as private is left out.
 - **Sound** plays the PC's sound on the iPad as well.
 - Windows does not let programs like AirBridge control windows that run **as administrator**, or its permission prompts.
 

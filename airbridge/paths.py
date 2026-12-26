@@ -51,6 +51,22 @@ NATIVE_HELPER = _first_existing(
 )
 
 
+def received_folder() -> Path:
+    """Where files from an iPad go: a folder of their own in Downloads, wherever the person has moved that."""
+    downloads = Path.home() / "Downloads"
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+                value, _ = winreg.QueryValueEx(key, "{374DE290-123F-4565-9164-39C4925E467B}")
+            moved = Path(os.path.expandvars(value))
+            downloads = moved if moved.is_absolute() else downloads
+        except (OSError, TypeError, ValueError):
+            pass
+    return downloads / APP_NAME
+
+
 def ensure_app_dir() -> Path:
     """Create the user-data directory if needed."""
     APP_DIR.mkdir(parents=True, exist_ok=True)

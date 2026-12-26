@@ -13,12 +13,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("AIRBRIDGE_HOME", tempfile.mkdtemp(prefix="airbridge-test-"))
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from PySide6.QtCore import QEvent, QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import QDropEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from airbridge import model  # noqa: E402
-from airbridge.app import desk, theme, window  # noqa: E402
+from airbridge.app import desk, devices, theme, window  # noqa: E402
 from airbridge.app.devices import picture_values  # noqa: E402
 from airbridge.displays import Monitor  # noqa: E402
 from airbridge.model import Device, DeviceView, Stats, WindowInfo  # noqa: E402
@@ -342,6 +343,60 @@ class ManyDevices(unittest.TestCase):
         shown.prepare_quit()
         shown.close()
         shown.deleteLater()
+
+
+class Files(unittest.TestCase):
+    def panel(self, **changes):
+        manager = FakeManager()
+        view = manager.view("ipad:1")
+        manager._set("ipad:1", device=dataclasses.replace(view.device, **changes.pop("device", {})), **changes)
+        panel = devices.DevicePanel(manager)
+        panel.set_view(manager.view("ipad:1"))
+        panel.resize(420, 900)
+        self.addCleanup(panel.deleteLater)
+        return manager, panel
+
+    def drag(self, panel, *urls):
+        data = QMimeData()
+        data.setUrls([QUrl(url) for url in urls])
+        event = QDropEvent(QPointF(5, 5), Qt.CopyAction | Qt.MoveAction, data, Qt.LeftButton, Qt.NoModifier)
+        event.ignore()
+        panel.dropEvent(event)
+        return event.isAccepted()
+
+    def test_off_until_switched_on(self):
+        manager, panel = self.panel()
+        self.assertFalse(panel.share_out.isChecked() or panel.share_in.isChecked() or not panel.files.isHidden())
+        self.assertFalse(self.drag(panel, "file:///a/b.txt"))
+        QTest.mouseClick(panel.share_out, Qt.LeftButton)
+        self.assertIn(("update", "ipad:1", {"share_out": True}), manager.calls)
+        manager.calls.clear()
+        panel.set_view(manager.view("ipad:1"))
+        self.assertFalse(panel.files.isHidden())
+        self.assertTrue(self.drag(panel, "file:///a/b.txt", "file:///a/c.txt"))
+        self.assertFalse(self.drag(panel, "https://example.com/x") or self.drag(panel, "file:///a", "https://b.c/"))
+        self.assertEqual([call[:2] for call in manager.calls], [("send_files", "ipad:1")])
+
+    def test_an_app_that_does_not_know_it(self):
+        _, panel = self.panel(device={"share_out": True}, can_share=False)
+        self.assertFalse(panel.files.choose.isEnabled())
+        self.assertIn("Update", panel.files.hint.text())
+        self.assertFalse(self.drag(panel, "file:///a/b.txt"))
+
+    def test_the_list(self):
+        states = ["done"] * 6 + ["running", "waiting", "failed"]
+        manager, panel = self.panel(device={"share_out": True}, transfers=tuple(
+            model.Transfer(n, f"{n}.txt", n % 2 == 0, 100, 50, state, "Why" if state == "failed" else "", "/a/x")
+            for n, state in enumerate(states)))
+        rows = panel.files._lines
+        self.assertEqual(sorted(rows), [4, 5, 6, 7, 8])
+        self.assertEqual((rows[6].bar.value(), rows[8].state.text()), (500, "Why"))
+        self.assertEqual([n for n, row in rows.items() if not row.show_it.isHidden()], [5])
+        rows[6].stop.click()
+        panel.files.clear.click()
+        self.assertEqual(manager.calls, [("cancel_transfer", "ipad:1", 6), ("clear_transfers", "ipad:1")])
+        panel.set_view(manager.view("ipad:1"))
+        self.assertEqual(panel.files._lines, {})
 
 
 if __name__ == "__main__":

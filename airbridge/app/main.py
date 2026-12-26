@@ -129,6 +129,7 @@ class Running:
     """The app while it runs: the devices, the window, the tray icon and the shortcuts."""
 
     def __init__(self, app: QApplication, settings, manager=None) -> None:
+        from airbridge.app.clipboard import Clipboard
         from airbridge.app.window import MainWindow
 
         self.app = app
@@ -144,6 +145,7 @@ class Running:
             manager = DeviceManager(settings, self.bridge.changed.emit, self.bridge.message.emit)
         self.manager = manager
         self.window = MainWindow(manager, settings)
+        self.clipboard = Clipboard(manager)
         self.tray = Tray(app, self.window, manager, self.quit)
 
         # many changes at once (statistics of several devices) become one redraw
@@ -197,6 +199,7 @@ class Running:
         self._closed = True
         self._update_timer.stop()
         self._redraw.stop()
+        self.clipboard.close()
         self.tray.tray.hide()
         self.window.prepare_quit()
         self.window.hide()

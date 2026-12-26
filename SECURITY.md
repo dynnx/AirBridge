@@ -17,6 +17,8 @@ Fixes are made for the newest release only.
 - **Someone in the same network** can neither read nor change the picture, sound or input between the PC and the app
   (X25519, HKDF-SHA256, ChaCha20-Poly1305; the details are in [docs/APP-PROTOCOL.md](docs/APP-PROTOCOL.md)).
 - **Control is a separate permission**, off by default for each iPad, and does not reach windows that run as administrator.
+- **The clipboard and files** are separate permissions too, one for each direction and off by default. What is copied from a
+  password manager that marks it as private is not sent. A file that arrives never replaces another and is never opened.
 - **Updates** are installed only after you agree and only if their SHA-256 matches the one published with the release. That
   protects against a damaged or swapped download, not against somebody who controls the GitHub project. The files are not code-signed.
 

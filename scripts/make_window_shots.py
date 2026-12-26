@@ -4,6 +4,7 @@
 
 Shows nothing on the screen, uses no network and changes no settings.  QT_SCALE_FACTOR=1.5 is Windows at 150 %.
 """
+import dataclasses
 import os
 import sys
 import tempfile
@@ -46,11 +47,20 @@ def main() -> int:
     def tv(win, manager):
         win.show_device("tv:192.168.1.50")
 
+    def files(win, manager):
+        device = dataclasses.replace(manager.view("ipad:1").device, share_out=True, share_in=True)
+        manager._set("ipad:1", device=device, transfers=(
+            model.Transfer(1, "Holiday in the mountains.jpg", True, 5_400_000, 5_400_000, "done"),
+            model.Transfer(3, "Presentation.pptx", True, 48_000_000, 20_100_000, "running"),
+            model.Transfer(2, "Sketch.pdf", False, 900_000, 900_000, "done", "", "x"),
+            model.Transfer(5, "Film.mov", True, 5 << 30, 0, "failed", "Too large to send")))
+        win.resize(1000, 1150)
+
     def empty(win, manager):
         manager.views = lambda: []
         manager.paused = False
 
-    states = {"main": None, "ready": ready, "error": failed, "advanced": advanced, "tv": tv, "empty": empty}
+    states = {"main": None, "ready": ready, "error": failed, "advanced": advanced, "tv": tv, "files": files, "empty": empty}
     for mode in (theme.DARK, theme.LIGHT):
         for name, change in states.items():
             for size in ((1000, 700), (760, 560)) if name == "main" else ((1000, 700),):

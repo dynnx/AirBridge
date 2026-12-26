@@ -39,6 +39,8 @@ class Device:
     bitrate_mbps: int = 20                   #   2..80
     touch: bool = False                      # iPad only: may control this PC
     sound: bool = False                      # iPad only
+    share_out: bool = False                  # iPad only: gets what is copied here, and files
+    share_in: bool = False                   # iPad only: may send its clipboard and files here
     auto: bool = True                        # connect as soon as its app is open
     delay: str = "normal"                    # TV only: settings.DELAYS
     width: int = 0                           # its screen in pixels, 0 = not known yet
@@ -60,6 +62,19 @@ class Stats:
     encoder: str = ""                        # "NVIDIA" | "AMD" | "Intel" | "Windows" | "Software"
 
 
+@dataclass(frozen=True)
+class Transfer:
+    """A file on its way to or from an iPad, or one that has arrived."""
+    number: int
+    name: str
+    out: bool                                # to the iPad
+    size: int
+    done: int
+    state: str                               # "waiting" | "running" | "done" | "failed" | "cancelled"
+    detail: str = ""                         # why it failed
+    path: str = ""                           # where it was saved on this PC
+
+
 @dataclass
 class DeviceView:
     """One device as the window shows it.  A snapshot: read it, never change it."""
@@ -73,6 +88,8 @@ class DeviceView:
     rect: Optional[Tuple[int, int, int, int]] = None    # x, y, width, height of its extra screen
     live_since: float = 0.0                  # time.monotonic()
     paired: bool = True
+    can_share: bool = False                  # an iPad whose open app knows the clipboard and files
+    transfers: Tuple[Transfer, ...] = ()
 
     @property
     def id(self) -> str:

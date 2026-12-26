@@ -2,6 +2,7 @@
 
 Only touched on one event loop.  Order: control messages, sound, video.  When the video queue is
 full it is emptied and the screen skips to a fresh key frame; sound that has waited is dropped.
+Files only use the time between the pictures, with a small share for them when there is none left.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from airbridge.ipad.protocol import PING, pack
 SOUND_PIECES = 10                    # 10 ms each
 SOUND_AGE = 0.1                      # seconds that sound may wait before it is dropped
 CONTROL_LIMIT = 64
+BULK_TURN = 0.25                     # seconds after which a waiting piece of a file goes before a picture
 
 
 def video_limit(fps: int) -> int:
@@ -32,6 +34,8 @@ class Outbox:
         self._control: Deque[bytes] = deque(maxlen=CONTROL_LIMIT)
         self._sound: Deque[Tuple[float, bytes]] = deque(maxlen=SOUND_PIECES)
         self._video: Deque[bytes] = deque()
+        self._bulk: Deque[bytes] = deque()                  # its sender keeps it short
+        self._bulk_at = 0.0
         self._more = asyncio.Event()
         self._finishing = False
         self.key_missing_since: Optional[float] = None      # None = the picture is complete
@@ -46,6 +50,12 @@ class Outbox:
 
     def put(self, message: bytes) -> None:
         self._control.append(message)
+        self._more.set()
+
+    def put_bulk(self, message: bytes) -> None:
+        if not self._bulk:
+            self._bulk_at = time.monotonic()
+        self._bulk.append(message)
         self._more.set()
 
     def configure(self, message: bytes, limit: Optional[int] = None) -> None:
@@ -98,6 +108,9 @@ class Outbox:
             since, message = self._sound.popleft()
             if since >= oldest:
                 return message
+        if self._bulk and (not self._video or time.monotonic() - self._bulk_at >= BULK_TURN):
+            self._bulk_at = time.monotonic()
+            return self._bulk.popleft()
         return self._video.popleft() if self._video else None
 
     async def next(self, quiet: float) -> bytes:

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLineEdit, QListV
 
 from airbridge import model
 from airbridge.app import theme
+from airbridge.app.files import FilesPanel, dropped
 from airbridge.app.widgets import (Button, Card, Disclosure, Divider, ElidedLabel, Group, Heading, IconButton,
                                    Label, ListRow, Notice, QrCode, ScrollPage, Segmented, Spinner, SwitchRow,
                                    ask, painter, plain_tip)
@@ -390,6 +391,7 @@ class DevicePanel(QWidget):
         self._build_head()
         self._build_choices()
         self._build_advanced()
+        self._build_files()
         self.body.addStretch(1)
 
     # ---- construction
@@ -458,9 +460,49 @@ class DevicePanel(QWidget):
         self.sound.setToolTip(plain_tip(tr("Plays the sound of the PC on this iPad.")))
         self.auto = LineSwitch(tr("Connect automatically"))
         self.auto.setToolTip(plain_tip(tr("Connects as soon as the app is open.")))
-        for switch, name in ((self.touch, "touch"), (self.sound, "sound"), (self.auto, "auto")):
+        self.share_out = LineSwitch(tr("Clipboard and files to this iPad"))
+        self.share_out.setToolTip(plain_tip(tr(
+            "What you copy on this PC can be pasted on the iPad, while it shows a picture. Passwords from "
+            "password managers are left out. You can also send files.")))
+        self.share_in = LineSwitch(tr("Clipboard and files from this iPad"))
+        self.share_in.setToolTip(plain_tip(tr(
+            "The AirBridge app can send its clipboard and files to this PC. Files are saved in Downloads and "
+            "never opened.")))
+        for switch, name in ((self.touch, "touch"), (self.sound, "sound"), (self.auto, "auto"),
+                             (self.share_out, "share_out"), (self.share_in, "share_in")):
             switch.clicked.connect(lambda on, name=name: self._update(**{name: on}))
             rows.addWidget(switch)
+
+    def _build_files(self) -> None:
+        self.files = FilesPanel()
+        self.files.chosen.connect(self._send_files)
+        self.files.cancelled.connect(lambda number: self.call(
+            lambda: self.manager.cancel_transfer(self.view.id, number)))
+        self.files.cleared.connect(lambda: self.call(lambda: self.manager.clear_transfers(self.view.id)))
+        self.body.addSpacing(10)
+        self.body.addWidget(self.files)
+        self.files.hide()
+        self.setAcceptDrops(True)
+
+    def _send_files(self, paths: List[str]) -> None:
+        self.call(lambda: self.manager.send_files(self.view.id, paths))
+
+    def _takes_files(self) -> bool:
+        return self.view is not None and self.view.device.share_out and self.view.can_share
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if self._takes_files() and dropped(event.mimeData()):
+            event.setDropAction(Qt.CopyAction)               # never moves the file away
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = dropped(event.mimeData())
+        if self._takes_files() and paths:
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            self._send_files(paths)
 
     def _build_advanced(self) -> None:
         self.advanced = Disclosure(tr("Advanced"))
@@ -523,6 +565,9 @@ class DevicePanel(QWidget):
             self._show_problem(view)
             self._show_choices(device)
             self._show_advanced(device)
+            self.files.setVisible(device.kind == model.IPAD and bool(
+                device.share_out or device.share_in or view.transfers))
+            self.files.set_view(view)
         finally:
             self._loading = False
 
@@ -596,6 +641,9 @@ class DevicePanel(QWidget):
         self.touch.set_on(device.touch)
         self.sound.set_on(device.sound)
         self.auto.set_on(device.auto)
+        for switch, on in ((self.share_out, device.share_out), (self.share_in, device.share_in)):
+            switch.setVisible(ipad)
+            switch.set_on(on)
 
     def _show_advanced(self, device: Device) -> None:
         height, fps, mbps = picture_values(device)

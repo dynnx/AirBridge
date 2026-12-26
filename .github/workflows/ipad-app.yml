@@ -21,7 +21,7 @@ jobs:
       - name: Check the encryption against known values
         run: |
           set -euo pipefail
-          swiftc ipad-app/AirBridge/Core/Crypto.swift ipad-app/Tests/VectorCheck/main.swift -o "$RUNNER_TEMP/vectorcheck"
+          swiftc ipad-app/AirBridge/Core/{Crypto,Sharing}.swift ipad-app/Tests/VectorCheck/main.swift -o "$RUNNER_TEMP/vectorcheck"
           "$RUNNER_TEMP/vectorcheck" docs/protocol-vectors.json
       - name: Build
         run: |

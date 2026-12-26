@@ -16,6 +16,10 @@ SILENCE = 6.0                               # seconds without a message before a
 CONFIG, FRAME, PING, AUDIO, END, HELLO, SECRET, PAIR_OK, STATE = 1, 2, 3, 5, 7, 16, 17, 18, 19
 # from the app
 SHOWN, NEED_KEY, SECRET_STORED, REQUEST, TOUCH, PEN, POINTER, SCROLL, KEY, TEXT, SIZE = range(32, 43)
+# the clipboard and files, both ways and only if both sides said "share" in their HELLO
+OFFER, GOT, CHUNK, CANCEL, ACCEPTS = range(48, 53)
+SHARING = frozenset((OFFER, GOT, CHUNK, CANCEL, ACCEPTS))
+SHARE = 1                                   # HELLO: {"share": 1}
 INPUT = frozenset((TOUCH, PEN, POINTER, SCROLL, KEY, TEXT))
 
 FLAG_KEY = 1

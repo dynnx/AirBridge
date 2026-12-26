@@ -80,6 +80,13 @@ class FakeIpad:
         self.version = version
         self.old = old                           # behaves like AirBridge 1.3, which hangs up on a version 2 PC
         self.address = address
+        self.share = 1                           # 0 = an app from before the clipboard and files
+        self.accepts = False                     # the person's switch in the app
+        self.answers = True                      # False = never confirms what comes
+        self.pc_shares = 0                       # what the PC said in its HELLO
+        self.received: Dict[int, dict] = {}      # number -> the offer, with "data"
+        self.cancelled: Dict[int, str] = {}      # number -> reason
+        self.confirmed: Dict[int, int] = {}      # number -> bytes that the PC has
         self.pcs: Dict[str, bytes] = dict(pcs or {})
         self.log = log
         # ways to misbehave
@@ -256,7 +263,7 @@ class FakeIpad:
         return self.garbage or p.pack_json(p.HELLO, {
             "v": self.version, "app": "2.2.0", "id": self.id, "name": self.name, "model": self.model,
             "width": self.width, "height": self.height, "fps": self.fps, "hevc": self.hevc,
-            "address": self.address})
+            "address": self.address, **({"share": self.share} if self.share else {})})
 
     async def _introduce(self, connection: Connection, expected: Optional[str]) -> None:
         message = await connection.channel.receive()
@@ -267,6 +274,7 @@ class FakeIpad:
             raise ProtocolError("another PC")
         connection.pc_id = about["id"]
         self.pc_names[connection.pc_id] = about["name"]
+        self.pc_shares = about.get("share", 0)
 
     async def _talk(self, connection: Connection, expected: str) -> None:
         self.connections.append(connection)
@@ -274,6 +282,8 @@ class FakeIpad:
         try:
             await connection.send(self._hello())
             await self._introduce(connection, expected)
+            if self.share and self.pc_shares:
+                await connection.send(p.pack_json(p.ACCEPTS, {"on": self.accepts}))
             jobs = [asyncio.create_task(self._ping(connection)), asyncio.create_task(self._read(connection))]
             done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
             for job in done:
@@ -323,6 +333,8 @@ class FakeIpad:
             await self._show(connection, message)
         elif kind == p.AUDIO:
             self.sound_bytes += len(message.payload)
+        elif kind in p.SHARING:
+            await self._share(connection, message)
         elif kind == p.END:
             end = message.json()
             self.ends.append(end)
@@ -333,6 +345,57 @@ class FakeIpad:
                 else:
                     self.source = None
             self.log(f"end of the picture: {end}")
+
+    # ------------------------------------------------------------------ clipboard and files
+    def accept(self, on: bool) -> None:
+        self.accepts = on
+        self.send(p.pack_json(p.ACCEPTS, {"on": on}))
+
+    def offer(self, number: int, kind: str, size: int, name: str = "") -> None:
+        self.send(p.pack_json(p.OFFER, {"id": number, "kind": kind, "size": size, "name": name}))
+
+    def give(self, number: int, kind: str, data: bytes, name: str = "", wait: float = 5.0) -> bool:
+        """The whole way, as the app does it.  False = the PC did not want it."""
+        self.offer(number, kind, len(data), name)
+        sent, end = 0, time.monotonic() + wait
+        while time.monotonic() < end and number not in self.cancelled:
+            got = self.confirmed.get(number)
+            if got == len(data):
+                return True
+            if got is not None and sent < len(data) and sent - got < 128 << 10:
+                self.piece(number, data[sent:sent + (32 << 10)])
+                sent += 32 << 10
+            else:
+                time.sleep(0.002)
+        return False
+
+    def piece(self, number: int, data: bytes) -> None:
+        self.send(p.pack(p.CHUNK, struct.pack("<I", number) + data))
+
+    async def _share(self, connection: Connection, message: Message) -> None:
+        if not self.share:
+            self.problems.append("the clipboard or a file for an app that does not know them")
+        elif message.kind == p.OFFER:
+            offer = {**message.json(), "data": b""}
+            if not self.accepts:
+                await connection.send(p.pack_json(p.CANCEL, {"id": offer["id"], "reason": "off"}))
+                return
+            self.received[offer["id"]] = offer
+            if self.answers:
+                await connection.send(p.pack(p.GOT, struct.pack("<IQ", offer["id"], 0)))
+        elif message.kind == p.CHUNK:
+            number, = struct.unpack_from("<I", message.payload)
+            offer = self.received.get(number)
+            if offer is not None:
+                offer["data"] += message.payload[4:]
+                if self.answers:
+                    await connection.send(p.pack(p.GOT, struct.pack("<IQ", number, len(offer["data"]))))
+        elif message.kind == p.GOT:
+            number, got = struct.unpack("<IQ", message.payload)
+            self.confirmed[number] = got
+        elif message.kind == p.CANCEL:
+            value = message.json()
+            self.cancelled[value["id"]] = value["reason"]
 
     async def _show(self, connection: Connection, message: Message) -> None:
         if connection is not self.source:

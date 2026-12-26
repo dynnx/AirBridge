@@ -26,7 +26,7 @@ from airbridge.ipad.channel import SECRET_LENGTH, Channel, Closed, Message, Prot
 from airbridge.ipad.outbox import Finished, Outbox
 from airbridge.ipad.pairing import REMEMBERED, PairingAttempt
 from airbridge.ipad.protocol import (END, INPUT, MAGIC_CABLE, MAGIC_WIFI, NEED_KEY, PAIR_OK, PING, REQUEST,
-                                     SECRET, SECRET_STORED, SHOWN, SILENCE, SIZE, STATE, VERSION, WIFI_PORT, pack,
+                                     SECRET, SECRET_STORED, SHARING, SHOWN, SILENCE, SIZE, STATE, VERSION, WIFI_PORT, pack,
                                      pack_json)
 from airbridge.model import IPAD, Found
 from airbridge.text import tr
@@ -44,7 +44,8 @@ FIRST_RETRY, LAST_RETRY = 0.3, 5.0           # Wi-Fi: seconds between tries, dou
 STEADY = 5.0                                 # a Wi-Fi connection that ended sooner is not begun again at once
 MOVE = 1.0                                   # the Wi-Fi connection outlives the change to the cable by this
 SETTLE = 0.25                                # a turning iPad reports several sizes; only the last counts
-IDLE_STATE = {"live": False, "show": "extend", "touch": False, "sound": False, "title": ""}
+IDLE_STATE = {"live": False, "show": "extend", "touch": False, "sound": False, "title": "",
+              "accepts": False}
 REQUESTS = 5                                 # accepted per second and iPad
 
 
@@ -63,6 +64,7 @@ class Presence:
     address: str
     old: bool = False                        # the versions do not fit: no picture; detail says what to do
     detail: str = ""
+    share: int = 0                           # its app knows the clipboard and files
 
 
 class Events:
@@ -79,6 +81,13 @@ class Events:
     def input(self, id: str, kind: int, payload: bytes) -> None: ...
     def size(self, id: str, width: int, height: int) -> None: ...
     def paired(self, id: str, presence: Presence, secret: bytes) -> None: ...
+
+    def share(self, id: str, message: Message) -> bool:
+        """The clipboard or a file.  False = too much of it; the connection ends."""
+        return True
+
+    def share_link(self, id: str, up: bool) -> None:
+        """A connection that can carry these begins or ends."""
 
 
 class Stream:
@@ -194,6 +203,10 @@ class Hub:
     def send_state(self, id: str, state: dict) -> None:
         """Remembered, and sent again on every new connection."""
         self.post(self._set_state, _full_id(id), dict(state))
+
+    def send_share(self, id: str, message: bytes, bulk: bool) -> None:
+        """Part of a file or of the clipboard; dropped when the iPad is not there."""
+        self.post(self._send_share, _full_id(id), message, bulk)
 
     def pair(self, found_id: str) -> PairingAttempt:
         """``found_id`` from unpaired(), or "address:192.168.1.20" for an iPad that cannot announce itself."""
@@ -692,7 +705,7 @@ class Hub:
         detail = ("" if about.version == VERSION else tr("Update AirBridge on the iPad.")
                   if about.version < VERSION else tr("Update AirBridge on this PC."))
         return Presence(PREFIX + about.id, about.name, about.model, route, about.width, about.height, about.fps,
-                        about.hevc, about.app, address, bool(detail), detail)
+                        about.hevc, about.app, address, bool(detail), detail, about.share)
 
     # ------------------------------------------------------------------ one connection
     async def _serve(self, link: Link) -> None:
@@ -745,6 +758,9 @@ class Hub:
         stream = self._streams.get(id) if self._links.get(id) is link else None
         if kind in INPUT:
             self._tell("input", id, kind, message.payload)
+        elif kind in SHARING:
+            if link.presence.share and self._links.get(id) is link and not self._offer_event(id, message):
+                raise ProtocolError("more of a file than agreed")
         elif kind == SHOWN:
             if stream is not None:
                 stream.shown(message.time_us)
@@ -767,6 +783,13 @@ class Hub:
                     self._sizes.pop(id).cancel()
                 self._sizes[id] = self._loop.call_later(SETTLE, self._resize, id, width, height)
 
+    def _offer_event(self, id: str, message: Message) -> bool:
+        try:
+            return self.events.share(id, message) is not False
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"the event share failed: {type(exc).__name__}: {exc}")
+            return True
+
     def _resize(self, id: str, width: int, height: int) -> None:
         self._sizes.pop(id, None)
         link = self._links.get(id)
@@ -781,6 +804,10 @@ class Hub:
         if before is not None and before.route == CABLE and link.route == WIFI:
             return False
         self._links[link.id] = link
+        if before is not None and before.presence.share:
+            self._tell("share_link", link.id, False)     # a transfer does not move to the new connection
+        if link.presence.share and not link.presence.old:
+            self._tell("share_link", link.id, True)
         link.outbox.put(pack_json(STATE, self._states.get(link.id, IDLE_STATE)))
         self._log(f"{link.presence.name} connected ({link.route})")
         stream = self._streams.get(link.id)
@@ -812,6 +839,8 @@ class Hub:
         if self._links.get(link.id) is not link:
             return
         del self._links[link.id]
+        if link.presence.share:
+            self._tell("share_link", link.id, False)
         self._log(f"{link.presence.name} left ({link.route}: {why})")
         stream = self._streams.get(link.id)
         if stream is not None and not link.presence.old:
@@ -825,6 +854,11 @@ class Hub:
         link = self._links.get(id)
         if link is not None:
             link.outbox.put(pack_json(STATE, state))
+
+    def _send_share(self, id: str, message: bytes, bulk: bool) -> None:
+        link = self._links.get(id)
+        if link is not None and link.presence.share and not link.presence.old:
+            (link.outbox.put_bulk if bulk else link.outbox.put)(message)
 
     def _attach(self, id: str, stream: Stream) -> None:
         before, self._streams[id] = self._streams.get(id), stream

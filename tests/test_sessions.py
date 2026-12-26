@@ -169,6 +169,7 @@ class Presence:
     app: str = "2.2.0"
     address: str = "192.168.1.60"
     old: bool = False
+    share: int = 1
 
 
 class FakeHub:
@@ -260,7 +261,25 @@ class FakeDisplay:
         self.busy(unplug)
 
 
+class FakeShare:
+    def __init__(self, **arguments):
+        self.arguments, self.allowed, self.calls = arguments, {}, []
+
+    def allow(self, id, out, into): self.allowed[id] = (out, into)
+    def forget(self, id): self.allowed.pop(id, None)
+    def link(self, id, up): self.calls.append(("link", id, up))
+    def message(self, id, message): return True
+    def send_files(self, id, paths): self.calls.append(("files", id, paths))
+    def send_clip(self, id, kind, make): self.calls.append(("clip", id, kind))
+    def view(self, id): return ()
+    def close(self): self.calls.append("close")
+
+
 class FakePc(sessions.Parts):
+    def share(self, **arguments):
+        self.the_share = FakeShare(**arguments)
+        return self.the_share
+
     def __init__(self):
         self.guard = threading.Lock()
         self.screens = [Monitor(1, r"\\.\DISPLAY1", 0, 0, 2560, 1440, primary=True)]
@@ -809,15 +828,59 @@ class ManagerTest(unittest.TestCase):
 
     def test_a_device_that_is_paired_anew_has_to_be_allowed_again(self):
         """An iPad's id is no secret: a visitor's device could use it, and over the cable only that device asks."""
-        self.start(ipad(1, touch=True, sound=True, show=MIRROR, auto=False), ipad(2, touch=True))
+        self.start(ipad(1, touch=True, sound=True, show=MIRROR, auto=False, share_out=True, share_in=True),
+                   ipad(2, touch=True))
         with mock.patch.object(sessions.settings_mod, "seal", return_value="sealed"), \
                 mock.patch.object(sessions.settings_mod, "save"):
             self.hub.here["ipad:1"] = Presence("ipad:1")
             self.hub.events.paired("ipad:1", Presence("ipad:1", route="Cable"), b"k" * 32)
         first, second = (self.manager.view(f"ipad:{number}").device for number in (1, 2))
         self.assertEqual((first.touch, first.sound, first.show), (False, False, sessions.EXTEND))
+        self.assertEqual((first.share_out, first.share_in, self.pc.the_share.allowed["ipad:1"]),
+                         (False, False, (False, False)))
         self.assertTrue(second.touch)
         self.assertTrue(wait_for(lambda: any("cable" in text for text in self.told)))
+
+    # ---- clipboard and files
+    def test_the_switches_for_clipboard_and_files(self):
+        self.start(ipad(1), ipad(2, share_out=True), tv())
+        shared = self.pc.the_share
+        self.assertEqual(shared.allowed, {"ipad:1": (False, False), "ipad:2": (True, False)})
+        self.manager.update("ipad:1", share_in=True)
+        self.assertEqual(shared.allowed["ipad:1"], (False, True))
+        self.hub.appear(Presence("ipad:1"))
+        self.expect("ipad:1", LIVE)
+        self.assertTrue(wait_for(lambda: any(s["accepts"] for id, s in self.hub.states if id == "ipad:1")))
+        self.assertTrue(self.manager.view("ipad:1").can_share)
+        self.assertFalse(self.manager.view("ipad:2").can_share)
+        self.manager.forget("ipad:1")
+        self.assertNotIn("ipad:1", shared.allowed)
+
+    def test_the_clipboard_goes_only_where_the_picture_goes(self):
+        self.start(ipad(1, share_out=True), ipad(2, share_in=True), ipad(3, share_out=True, auto=False))
+        for number in (1, 2, 3):
+            self.hub.appear(Presence(f"ipad:{number}"))
+        self.assertFalse(self.manager.wants_clipboard())
+        for number in (1, 2):
+            self.expect(f"ipad:{number}", LIVE)
+        self.assertTrue(self.manager.wants_clipboard())
+        self.manager.copied("text", lambda: b"x")
+        self.assertEqual(self.pc.the_share.calls, [("clip", "ipad:1", "text")])
+        self.manager.pause_all(True)
+        self.assertFalse(self.manager.wants_clipboard())
+
+    def test_what_came_from_an_ipad(self):
+        self.start(ipad(1, share_in=True), ipad(2))
+        came = []
+        self.manager.on_clipboard = lambda kind, data: came.append((kind, data))
+        for id in ("ipad:1", "ipad:2", "ipad:9"):
+            self.pc.the_share.arguments["clip"](id, "text", b"x")
+        self.assertEqual(came, [("text", b"x")])
+        for name in ("a.txt", "b.txt"):
+            self.pc.the_share.arguments["arrived"]("ipad:1", Path(name))
+        self.pc.the_share.arguments["changed"]()
+        self.assertTrue(wait_for(lambda: self.told))
+        self.assertIn(len(self.told), (1, 2))                        # told together when they come together
 
     # ---- changes while it runs
     def test_turning_keeps_session_and_screen(self):

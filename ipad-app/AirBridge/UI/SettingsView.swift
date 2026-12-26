@@ -16,6 +16,7 @@ struct SettingsView: View {
             Form {
                 nameSection.listRowBackground(Theme.group)
                 pictureSection.listRowBackground(Theme.group)
+                TakeSection().listRowBackground(Theme.group)
                 if !model.pcs.isEmpty { pcSection.listRowBackground(Theme.group) }
                 controlsSection.listRowBackground(Theme.group)
                 aboutSection.listRowBackground(Theme.group)

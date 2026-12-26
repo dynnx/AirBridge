@@ -58,7 +58,7 @@ xcodebuild -project AirBridge.xcodeproj -scheme AirBridge -configuration Release
 mkdir Payload && cp -R build/Build/Products/Release-iphoneos/AirBridge.app Payload/
 zip -qry AirBridge-unsigned.ipa Payload
 
-swiftc AirBridge/Core/Crypto.swift Tests/VectorCheck/main.swift -o /tmp/vectorcheck && /tmp/vectorcheck ../docs/protocol-vectors.json
+swiftc AirBridge/Core/{Crypto,Sharing}.swift Tests/VectorCheck/main.swift -o /tmp/vectorcheck && /tmp/vectorcheck ../docs/protocol-vectors.json
 swiftc AirBridge/UI/FingerTracker.swift AirBridge/UI/BarRules.swift Tests/BarCheck/main.swift -o /tmp/barcheck && /tmp/barcheck
 ```
 

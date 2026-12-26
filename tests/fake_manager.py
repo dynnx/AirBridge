@@ -49,7 +49,7 @@ class FakeManager:
         self.calls = []
         self._views = [
             DeviceView(Device("ipad:1", IPAD, "Studio iPad", "iPad (A16)", show=EXTEND, picture=BALANCED, touch=True,
-                              width=2360, height=1640), LIVE, route="Wi-Fi", screen=r"\\.\DISPLAY18",
+                              width=2360, height=1640), LIVE, route="Wi-Fi", can_share=True, screen=r"\\.\DISPLAY18",
                        stats=Stats(60, 14.2, 9.4, 2360, 1640, "H.264", "NVIDIA"), rect=(2560, 0, 2360, 1640),
                        live_since=time.monotonic() - 754),
             DeviceView(Device("ipad:2", IPAD, "Kitchen iPad", "iPad mini", picture=FAST, width=2266, height=1488),
@@ -98,5 +98,11 @@ class FakeManager:
     def browser_info(self):
         return ({"url": "http://192.168.1.20:47800/?k=demo", "address": "192.168.1.20:47800", "code": "482913"}
                 if getattr(self.app, "browser_enabled", False) else None)
+
+    def send_files(self, id, paths): self.calls.append(("send_files", id, list(paths)))
+    def cancel_transfer(self, id, number): self.calls.append(("cancel_transfer", id, number))
+    def clear_transfers(self, id): self.calls.append(("clear_transfers", id)); self._set(id, transfers=())
+    def wants_clipboard(self): return False
+    def copied(self, kind, make): self.calls.append(("copied", kind))
 
     def network_load(self): return 26.0, ""
