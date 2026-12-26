@@ -27,6 +27,48 @@
             "state": "translated",
             "value": "Permet à votre PC de trouver cet iPad et d’y afficher son écran en Wi-Fi."
           }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permette al tuo PC di trovare questo iPad e di mostrare qui il suo schermo via Wi-Fi."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCがこのiPadを見つけ、Wi-Fi経由で画面をここに表示できるようにします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC가 이 iPad를 찾아 Wi-Fi로 PC 화면을 여기에 표시할 수 있게 해요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiermee kan je pc deze iPad vinden en zijn scherm hier via wifi tonen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pozwala komputerowi znaleźć tego iPada i pokazywać na nim swój ekran przez Wi‑Fi."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permite que o seu PC encontre este iPad e mostre a tela dele aqui por Wi-Fi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让你的电脑找到这台 iPad，并通过无线局域网在这里显示电脑屏幕。"
+          }
         }
       }
     }

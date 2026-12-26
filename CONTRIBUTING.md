@@ -24,6 +24,8 @@ Intel graphics, Windows 10, or an older or 120 Hz iPad.
 ## Translations
 
 Texts are in `airbridge/locales/<language>.json`, with the English text as the key. Keep `{placeholders}` as they are.
+The iPad app's texts are in `ipad-app/AirBridge/Localizable.xcstrings`. After a change of texts, `python scripts/extract_texts.py --update de`
+adds the new ones to a file, and `python scripts/check_layout.py de` lists what no longer fits. The tests want every language complete.
 
 ## Keep private things out
 

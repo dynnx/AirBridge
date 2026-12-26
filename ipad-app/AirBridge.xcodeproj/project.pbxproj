@@ -31,7 +31,7 @@
 			buildConfigurationList = A1B0000000000000000000B2;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
-			knownRegions = (en, Base, de, es, fr, );
+			knownRegions = (en, Base, de, es, fr, it, ja, ko, nl, pl, "pt-BR", "zh-Hans", );
 			mainGroup = A1B0000000000000000000A6;
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A1B0000000000000000000A7 /* Products */;

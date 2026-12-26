@@ -23,6 +23,11 @@ log = logging.getLogger("airbridge.text")
 # {name} or {name:.1f}.  Deliberately not str.format: a translation file can't reach into objects.
 _FIELD = re.compile(r"\{\{|\}\}|\{(\w+)(?::([^{}]*))?\}")
 
+# Windows says zh-CN where the file is called after the script.  Not zh-TW, zh-HK and zh-MO: those read Traditional.
+# Portuguese from anywhere gets the Brazilian texts rather than English.
+_ALSO = {"zh": "zh-hans", "zh-cn": "zh-hans", "zh-sg": "zh-hans", "pt": "pt-br", "pt-pt": "pt-br"}
+_TRADITIONAL = ("zh-tw", "zh-hk", "zh-mo", "zh-hant")
+
 _texts: Dict[str, str] = {}
 _language = "en"
 
@@ -81,7 +86,11 @@ def set_language(code: str = "") -> str:
     code = (code or windows_language()).replace("_", "-").lower()
     files = {path.stem.lower(): path for path in LOCALES.glob("*.json") if path.stem != TEMPLATE}
     texts, chosen = {}, "en"
-    for candidate in (code, code.partition("-")[0]):     # de-AT, then de
+    candidates = [code, _ALSO.get(code, "")]
+    if not code.startswith(_TRADITIONAL):
+        short = code.partition("-")[0]                   # de-AT, then de
+        candidates += [short, _ALSO.get(short, "")]
+    for candidate in candidates:
         if candidate not in files:
             continue
         try:

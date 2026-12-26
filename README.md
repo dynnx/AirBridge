@@ -13,7 +13,8 @@
 - **Cable or Wi-Fi.** Open the app on the iPad and it connects by itself.
 - **More than a screen.** Touch, Apple Pencil with pressure, the iPad's keyboard and trackpad, and the PC's sound.
 - **Quick.** Capture and encoding stay on the graphics card; nothing waits in a queue.
-- **In your language.** English, German, Spanish and French. No native speaker has checked the translations yet; corrections are welcome.
+- **In your language.** English, German, Spanish, French, Italian, Portuguese (Brazil), Dutch, Polish, Japanese, Korean and
+  Simplified Chinese. No native speaker has checked the translations yet; corrections are welcome.
 - **Private.** No account, no cloud, no tracking. Free and open source.
 
 > [!NOTE]

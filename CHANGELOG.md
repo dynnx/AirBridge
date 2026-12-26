@@ -10,6 +10,8 @@
   not accept it, the picture goes on without
 - *Check my setup* can sum up how the picture ran: speed, delay, interruptions and graphics card, without names or addresses,
   for you to post on GitHub if you like
+- Seven more languages in both apps: Italian, Portuguese (Brazil), Dutch, Polish, Japanese, Korean and Simplified Chinese.
+  No native speaker has checked them yet
 
 **Safer** (after going through pairing, input and updates as an attacker would)
 

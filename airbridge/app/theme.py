@@ -22,6 +22,8 @@ from PySide6.QtGui import (
     QPixmap,
 )
 
+from airbridge import text
+
 SYSTEM, LIGHT, DARK = "system", "light", "dark"
 
 # Greys as in System Settings on a Mac, blue for the main action, green for what is on or connected.
@@ -89,6 +91,9 @@ dark = True                     # what is shown
 
 UI_FAMILIES = ["Segoe UI Variable Text", "Segoe UI"]
 DISPLAY_FAMILIES = ["Segoe UI Variable Display", "Segoe UI"]
+# Segoe has none of these letters.  Named here because many characters look different in Japanese and in Chinese,
+# and a Windows in another language would pick either.
+_FAMILIES_OF = {"ja": ["Yu Gothic UI", "Meiryo UI"], "ko": ["Malgun Gothic"], "zh-Hans": ["Microsoft YaHei UI"]}
 ICON_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 
 # ---- text sizes in points (96 dpi: 9 = 12 px, 10.5 = 14 px, 12 = 16 px, 15 = 20 px)
@@ -137,7 +142,7 @@ def windows_is_dark() -> bool:
 
 def font(points: float = BODY, weight: QFont.Weight = QFont.Normal, display: bool = False) -> QFont:
     f = QFont()
-    f.setFamilies(DISPLAY_FAMILIES if display else UI_FAMILIES)
+    f.setFamilies([*(DISPLAY_FAMILIES if display else UI_FAMILIES), *_FAMILIES_OF.get(text.language(), [])])
     f.setPointSizeF(points)
     f.setWeight(weight)
     return f
