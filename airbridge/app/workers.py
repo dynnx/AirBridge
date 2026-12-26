@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 from PySide6.QtCore import QThread, Signal
 
@@ -14,7 +14,38 @@ from airbridge.text import tr
 log = logging.getLogger("airbridge")
 
 
-class Job(QThread):
+_started: List["Worker"] = []         # kept here until they are over
+
+
+class Worker(QThread):
+    """A thread that outlives the window that started it.
+
+    Qt ends the whole program when a QThread is destroyed while it runs, and a child goes with its parent: closing
+    a dialog, or AirBridge itself, during a job would do that.  So once started it belongs to nobody but _started.
+    """
+
+    def start(self, *args) -> None:
+        self.setParent(None)
+        _started[:] = [worker for worker in _started if worker is self or not worker.isFinished()]
+        if self not in _started:
+            _started.append(self)
+        super().start(*args)
+
+
+def finish(seconds: float = 1.0) -> bool:
+    """Ask all jobs to end and wait that long.  False: one still runs, and Python must not be taken down (main.py)."""
+    end = time.monotonic() + seconds
+    for worker in _started:
+        worker.requestInterruption()
+        if isinstance(worker, PairingWorker):
+            worker.cancel()
+    for worker in _started:
+        worker.wait(max(0, int((end - time.monotonic()) * 1000)))
+    _started[:] = [worker for worker in _started if worker.isRunning()]
+    return not _started
+
+
+class Job(Worker):
     """Runs one function in the background; ``done`` carries its result, ``failed`` the reason."""
 
     done = Signal(object)
@@ -34,7 +65,7 @@ class Job(QThread):
             self.done.emit(result)
 
 
-class CheckWorker(QThread):
+class CheckWorker(Worker):
     """Goes through "Check my setup"; emits each line as soon as it is known."""
 
     line = Signal(object)            # model.Check
@@ -61,7 +92,7 @@ class _Cancelled(Exception):
     """Raised from the progress callback, which makes the updater stop and clean up."""
 
 
-class DownloadWorker(QThread):
+class DownloadWorker(Worker):
     """Fetches an update.  The updater refuses a file whose fingerprint is wrong."""
 
     progress = Signal(int, int)      # bytes so far, bytes in total (0 = not known)
@@ -102,7 +133,7 @@ def _friendly_pairing_error(exc: Exception) -> str:
     return text or type(exc).__name__
 
 
-class PairingWorker(QThread):
+class PairingWorker(Worker):
     """One pairing attempt: begin -> (wait for the user's code) -> finish."""
 
     ready = Signal()            # the TV is waiting for the code / password
@@ -165,7 +196,7 @@ class PairingWorker(QThread):
             await pairing.close()
 
 
-class DriverInstallWorker(QThread):
+class DriverInstallWorker(Worker):
     """Downloads the virtual display driver, starts its installer, waits for it."""
 
     progress = Signal(str)

@@ -1,6 +1,8 @@
 """Encoder choice and pipeline texts, without a graphics card, a screen or the helper."""
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -79,7 +81,7 @@ class ProbeTests(Base):
     def probe(self, speeds, text=LIST, extra=""):
         cards = [Gpu(10, *NVIDIA, "a", (screen(1, primary=True),)), Gpu(20, *AMD, "b")]
         self.use(None, cards)
-        lists = lambda *more: encoders.parse_elements(extra if more else text)          # noqa: E731
+        lists = lambda kind: encoders.parse_elements(extra if kind == "mf" else text)      # noqa: E731
         with mock.patch.object(encoders, "_list_elements", lists), \
                 mock.patch.object(encoders, "_test_encode", lambda e, hevc: speeds.get((e.id, hevc), 0.0)):
             return encoders.available()
@@ -181,6 +183,64 @@ class PipelineTests(Base):
 
 
 class ProcessTests(unittest.TestCase):
+    def run_helper(self, code):
+        """A real process that plays the helper."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        script = Path(folder.name) / "helper.py"
+        script.write_text("import os, struct, sys, time\ndef put(kind, data):\n"
+                          "    sys.stdout.buffer.write(b'AB' + struct.pack('<BBIQ', kind, 0, len(data), 0) + data)\n"
+                          "    sys.stdout.buffer.flush()\n" + code, encoding="utf-8")
+        made, real = capture.CaptureProcess("x", helper=script), subprocess.Popen
+        with mock.patch.object(capture, "helper_environment", lambda intel=False: dict(os.environ)), \
+                mock.patch.object(subprocess, "Popen",
+                                  lambda args, **more: real([sys.executable, *args], **more)):
+            made.start()
+        self.addCleanup(made.stop)
+        return made
+
+    def test_how_it_ended(self):
+        for code, died, crashed in (("os.abort()" if os.name != "nt" else "os._exit(0xC0000374 - 2**32)", True, True),
+                                    ("sys.exit(3)", True, False),
+                                    ("put(9, b'ERROR: the driver said no'); sys.exit(1)", False, False),
+                                    ("put(9, b'end of stream')", False, False)):
+            with self.subTest(code):
+                made = self.run_helper(code)
+                while made.read_record() is not None:
+                    pass
+                self.assertEqual(made.died(), died)
+                made.stop()
+                self.assertEqual(made.crashed, crashed)
+
+    def test_what_we_end_did_not_die(self):
+        for end in ("stop", "kill"):
+            with self.subTest(end):
+                made = self.run_helper("put(2, b'x'); time.sleep(60)")
+                made.read_record()
+                getattr(made, end)()
+                while made.proc and made.read_record() is not None:
+                    pass
+                self.assertFalse(made.died())
+                made.stop()
+                self.assertFalse(made.crashed)
+
+    def test_only_intels_encoder_gets_intels_plugin(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(capture, "APP_DIR", Path(folder)), \
+                mock.patch.object(capture, "runtime_root", return_value=Path("run")):
+            plain, intel = capture.helper_environment(), capture.helper_environment(True)
+            self.assertNotIn("intel", plain["GST_PLUGIN_SYSTEM_PATH_1_0"] + plain["GST_REGISTRY_1_0"])
+            self.assertIn("gstreamer-intel", intel["GST_PLUGIN_SYSTEM_PATH_1_0"])
+            self.assertIn("gstreamer-1.0", intel["GST_PLUGIN_SYSTEM_PATH_1_0"])
+            self.assertNotEqual(plain["GST_REGISTRY_1_0"], intel["GST_REGISTRY_1_0"])
+            for encoder, wanted in (("qsv", True), ("mf", False), ("software", False)):
+                with mock.patch.object(encoders, "gpus", return_value=[]):
+                    text = capture.screen_pipeline(0, encoder=make(encoder))
+                made = capture.CaptureProcess(text, helper=Path(folder))
+                with mock.patch.object(capture, "helper_environment", return_value={}) as env, \
+                        mock.patch.object(subprocess, "Popen"):
+                    made.start()
+                self.assertEqual(env.call_args.args, (wanted,), encoder)
+
     def test_a_helper_that_cannot_be_killed_is_given_up(self):
         """Windows refuses to end a process that is already ending but stuck in a driver."""
         made = capture.CaptureProcess("x", helper=Path("x"))

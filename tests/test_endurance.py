@@ -335,13 +335,22 @@ class LostSound(unittest.TestCase):
 HELPER = r'''
 import json, os, re, struct, sys, time
 how = json.loads(os.environ["FAKE_DRIVERS"])
+def crash(what):
+    """The first times, as often as "crash" says; each start leaves a line in the log."""
+    with open(os.environ["FAKE_LOG"], "a+") as log:
+        log.write(what + "\n"); log.flush(); log.seek(0)
+        if log.read().split("\n").count(what) <= how["does"].get("crash", {}).get(what, 0):
+            os._exit(-1073740940) if os.name == "nt" else os.kill(os.getpid(), 11)
 if sys.argv[1] == "--encoders":
+    crash("list " + (sys.argv[2] if len(sys.argv) > 2 else "all"))
+    first = {"nvenc": "nvd3d11", "amf": "amf", "qsv": "qsv", "mf": "mf", "software": "openh264"}[sys.argv[2]]
     for name, luid in how["elements"]:
-        if name.startswith("mf") == ("mf" in sys.argv[2:]):
+        if name.startswith(first):
             print(f"{name}\t{luid}\tx")
     sys.exit()
 element = next(e for e in re.findall(r"\w+enc", sys.argv[1]) if "h26" in e)
 does = how["does"].get(element, "ok")
+crash("use " + element[:3])
 def put(kind, flags, payload):
     head = b"AB" + struct.pack("<BBIQ", kind, flags, len(payload), time.perf_counter_ns())
     sys.stdout.buffer.write(head + payload)
@@ -375,25 +384,29 @@ class Drivers(unittest.TestCase):
             def __init__(self, args, *more, **options):
                 super().__init__([sys.executable, *args], *more, **options)
 
-        encoders._problems.clear()
+        self.log = Path(folder.name) / "log"
+        for kept in (encoders._problems, encoders._crashes, encoders._off):
+            kept.clear()
+            self.addCleanup(kept.clear)
         for target, name, value in ((subprocess, "Popen", Popen), (encoders, "_known", None),
-                                    (encoders, "TEST_SECONDS", 5.0),
+                                    (encoders, "TEST_SECONDS", 5.0), (encoders, "APP_DIR", Path(folder.name)),
                                     (capture, "helper_path", lambda: script),
-                                    (capture, "helper_environment", lambda: dict(os.environ))):
+                                    (capture, "helper_environment", lambda intel=False: dict(os.environ))):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
-    def pc(self, cards, **does):
+    def pc(self, cards, driver="", **does):
         """``cards``: (LUID, vendor and model, screens on it as numbers; the first of all is the main one)."""
         luids = {luid for luid, _, _ in cards} | {0}
         elements = [entry for entry in ALL if entry[1] in luids]
         main = next(screen for _, _, screens in cards for screen in screens)
         found = [encoders.Gpu(luid, *model, "card", tuple(
-            encoders.Output(rf"\\.\DISPLAY{n}", n, False, n == main) for n in screens))
+            encoders.Output(rf"\\.\DISPLAY{n}", n, False, n == main) for n in screens), driver)
             for luid, model, screens in cards]
         for patch in (mock.patch.object(encoders, "gpus", lambda: found),
-                      mock.patch.dict(os.environ, FAKE_DRIVERS=json.dumps({"elements": elements, "does": does}))):
+                      mock.patch.dict(os.environ, FAKE_LOG=str(self.log),
+                                      FAKE_DRIVERS=json.dumps({"elements": elements, "does": does}))):
             patch.start()
             self.addCleanup(patch.stop)
         return [(e.id, e.hevc) for e in encoders.available(refresh=True)]
@@ -413,6 +426,70 @@ class Drivers(unittest.TestCase):
     def test_intel_whose_own_way_is_broken_goes_through_windows(self):
         self.assertEqual(self.pc([(30, INTEL, [1])], qsvh264enc="broken"), [("mf", True), ("software", False)])
         self.assertIn("said no", encoders.problems()["qsv"])
+
+    def looks(self, what):
+        """How often the helper was started for this since the last call."""
+        count = self.log.read_text().split("\n").count(what)
+        self.log.write_text("")
+        return count
+
+    def test_a_driver_known_to_crash_is_not_even_asked(self):
+        self.assertEqual(self.pc([(30, INTEL, [1])], driver="32.0.101.8801"), [("mf", True), ("software", False)])
+        self.assertEqual(self.looks("list qsv"), 0)
+        self.assertIn("32.0.101.8801", encoders.avoided()["qsv"])
+        self.assertEqual(encoders.crashes(), {})
+        for driver in ("32.0.101.9033", "32.0.101.7085", "31.0.101.5590", ""):
+            with self.subTest(driver):
+                self.assertEqual(self.pc([(30, INTEL, [1])], driver=driver)[0][0], "qsv")
+
+    def test_intels_crash_is_remembered(self):
+        for where in ("list qsv", "use qsv"):
+            with self.subTest(where):
+                (self.log.parent / "encoders.json").unlink(missing_ok=True)
+                encoders._off.clear()
+                encoders._crashes.clear()
+                self.log.write_text("")
+                pc = lambda driver: self.pc([(30, INTEL, [1])], driver=driver, crash={where: 1})  # noqa: E731
+                self.assertEqual(pc("40.1"), [("mf", True), ("software", False)])
+                self.assertIn("crash", encoders.problems()["qsv"])
+                self.assertEqual((encoders.crashes(), self.looks("list qsv")), ({"qsv": 1}, 1))
+                encoders._off.clear()                                     # AirBridge starts anew
+                self.assertEqual(self.pc([(30, INTEL, [1])], driver="40.1")[0][0], "mf")
+                self.assertEqual(self.looks("list qsv"), 0)
+                self.assertEqual(self.pc([(30, INTEL, [1])], driver="40.2")[0][0], "qsv")       # a new driver
+
+    def test_another_crash_is_tried_once_more(self):
+        cards = [(20, AMD, [1])]
+        self.assertEqual(self.pc(cards, crash={"list amf": 1})[0], ("amf", True))
+        self.assertEqual((encoders.crashes(), encoders.avoided()), ({"amf": 1}, {}))
+        self.log.write_text("")
+        encoders._crashes.clear()
+        self.assertEqual(self.pc(cards, crash={"list amf": 9}), [("software", False)])
+        self.assertEqual(self.looks("list amf"), 2)
+        self.assertEqual(self.pc(cards), [("software", False)])
+        encoders._off.clear()
+        self.assertEqual(self.pc(cards)[0][0], "amf")
+
+    def test_one_that_crashes_is_better_than_none(self):
+        with mock.patch.object(sys.modules[__name__], "ALL", [entry for entry in ALL if entry[0].startswith("qsv")]):
+            self.assertEqual(self.pc([(30, INTEL, [1])], driver="32.0.101.8801"), [("qsv", True)])
+            encoders.crashed_in_use("qsv")
+            self.assertIsNotNone(encoders._known)                   # nothing else to find: no new look
+
+    def test_a_crash_while_sending_changes_the_encoder(self):
+        self.pc([(30, INTEL, [1])], driver="40.1")
+        self.assertEqual(encoders.choose().id, "qsv")
+        encoders.crashed_in_use("qsv")
+        self.assertEqual(encoders.choose().id, "mf")
+        encoders.crashed_in_use("mf")
+        self.assertEqual(encoders.choose().id, "mf")
+        encoders.crashed_in_use("mf")
+        self.assertEqual(encoders.choose().id, "software")
+
+    def test_a_memory_that_cannot_be_read(self):
+        for text in ("", "[]", "{", '{"qsv": 5}'):
+            (self.log.parent / "encoders.json").write_text(text)
+            self.assertEqual(self.pc([(30, INTEL, [1])])[0][0], "qsv")
 
     def test_a_pc_with_amd(self):
         self.assertEqual(self.pc([(20, AMD, [1])]), [("amf", True), ("software", False)])

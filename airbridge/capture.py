@@ -18,6 +18,7 @@ from typing import Optional
 from airbridge.encoders import NVENC, Encoder, find_screen
 from airbridge.paths import APP_DIR, NATIVE_HELPER, PROJECT_ROOT
 
+INTEL_PLUGINS = "gstreamer-intel"        # folder in the bundled runtime, see scripts/build_release.py
 REC_VCODEC, REC_VIDEO, REC_AUDIO, REC_ACODEC, REC_LOG = 1, 2, 3, 4, 9
 FLAG_KEY, FLAG_HEVC = 1, 2
 
@@ -82,8 +83,12 @@ def helper_path() -> Path:
     return NATIVE_HELPER
 
 
-def helper_environment() -> dict:
-    """Environment for the helper: only our own GStreamer, with a private plugin cache."""
+def helper_environment(intel: bool = False) -> dict:
+    """Environment for the helper: only our own GStreamer, with a private plugin cache.
+
+    ``intel``: with Intel's plugin, which lies in a folder of its own.  Some Intel drivers damage the memory of
+    every program that loads it (see encoders.INTEL_FAULT), so nothing else may even look at it.
+    """
     env = dict(os.environ)
     root = runtime_root()
     if root is None:
@@ -92,14 +97,17 @@ def helper_environment() -> dict:
     env["PATH"] = str(root / "bin") + os.pathsep + env.get("PATH", "")
     for name in ("GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH"):
         env.pop(name, None)
-    env["GST_PLUGIN_SYSTEM_PATH_1_0"] = str(root / "lib" / "gstreamer-1.0")
+    plugins = [root / "lib" / "gstreamer-1.0"] + ([root / "lib" / INTEL_PLUGINS] if intel else [])
+    env["GST_PLUGIN_SYSTEM_PATH_1_0"] = os.pathsep.join(map(str, plugins))
+    if intel:                                # a crash must end the helper itself, not a process of its own unseen
+        env["GST_REGISTRY_FORK"] = "no"
     scanner = root / "libexec" / "gstreamer-1.0" / "gst-plugin-scanner.exe"
     if scanner.exists():
         env["GST_PLUGIN_SCANNER_1_0"] = str(scanner)
     cache = APP_DIR / "cache"
     try:
         cache.mkdir(parents=True, exist_ok=True)
-        env["GST_REGISTRY_1_0"] = str(cache / "gst-registry.bin")
+        env["GST_REGISTRY_1_0"] = str(cache / ("gst-registry-intel.bin" if intel else "gst-registry.bin"))
     except OSError:
         pass
     return env
@@ -239,6 +247,11 @@ def audio_pipeline(rate: int = 48000) -> str:
 
 
 # --------------------------------------------------------------------------- process
+def is_crash(code: Optional[int]) -> bool:
+    """Whether a process with this exit code was ended by a fault (0xC0000374 = damaged heap)."""
+    return code is not None and (code < 0 or code >= 0x80000000)     # below 0: a signal, on other systems
+
+
 class CaptureProcess:
     """Runs the helper and yields its records."""
 
@@ -246,11 +259,15 @@ class CaptureProcess:
         self.pipeline = pipeline
         self.helper = Path(helper) if helper else helper_path()
         self.proc: Optional[subprocess.Popen] = None
+        self.kind = ""                               # encoders.Encoder.id, for whoever counts crashes
+        self.exit_code: Optional[int] = None         # once it is known
+        self._told = False                           # we ended it, or it said why it ends
+        self._killed = False                         # its exit code says nothing then
 
     def start(self) -> None:
         if not self.helper.exists():
             raise FileNotFoundError(f"capture helper not found: {self.helper}")
-        env = helper_environment()
+        env = helper_environment(" qsvh26" in self.pipeline)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.proc = subprocess.Popen(
             [str(self.helper), self.pipeline], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -279,6 +296,8 @@ class CaptureProcess:
         payload = self._read_exact(length) if length else b""
         if payload is None:
             return None
+        if rtype == REC_LOG and payload.startswith((b"ERROR", b"end of stream")):
+            self._told = True
         return Record(rtype, flags, ts_ns, payload)
 
     def _command(self, line: bytes) -> None:
@@ -305,10 +324,27 @@ class CaptureProcess:
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    @property
+    def crashed(self) -> bool:
+        """It was ended by a fault of its own; known once it has ended or stop() was called."""
+        return is_crash(self.exit_code)
+
+    def died(self, wait: float = 2.0) -> bool:
+        """After read_record() gave None: it ended without a word, and nobody had told it to."""
+        proc = self.proc
+        if proc is None or self._told:
+            return False
+        try:
+            self.exit_code = proc.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            return False
+        return not self._told
+
     def kill(self) -> None:
         """End the helper at once, from any thread; read_record then returns None."""
         proc = self.proc
         if proc is not None:
+            self._killed = self._told = True
             proc.kill()
 
     def stop(self) -> None:
@@ -316,6 +352,7 @@ class CaptureProcess:
         proc = self.proc
         if proc is None:
             return
+        self._told = True
         self._command(b"Q\n")
         try:
             if proc.stdin:
@@ -323,7 +360,9 @@ class CaptureProcess:
         except OSError:
             pass
         try:
-            proc.wait(timeout=1.5)
+            code = proc.wait(timeout=1.5)
+            if not self._killed:
+                self.exit_code = code
         except subprocess.TimeoutExpired:
             try:
                 proc.kill()

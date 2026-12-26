@@ -20,7 +20,7 @@ the following components under their own licenses. The iPad app contains only Ai
 | [Python](https://www.python.org/) runtime | Application runtime | PSF-2.0 |
 
 The LGPL components are shipped as separate, replaceable DLLs (`_internal/PySide6`,
-`runtime/bin`, `runtime/lib/gstreamer-1.0`); their source code is available from the projects
+`runtime/bin`, `runtime/lib`); their source code is available from the projects
 linked above and, for the exact Windows builds, from [MSYS2](https://packages.msys2.org/).
 AirBridge uses the unmodified builds from PyPI (PySide6) and MSYS2 (GStreamer and its libraries).
 Licence texts are in the `licenses` folder of the release; the full LGPL-2.1, LGPL-3.0 and GPL-3.0 are also in [licenses](licenses).

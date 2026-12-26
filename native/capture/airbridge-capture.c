@@ -7,7 +7,7 @@
  * cost a frame of latency to find access-unit boundaries).
  *
  *   airbridge-capture.exe "<pipeline>"
- *   airbridge-capture.exe --encoders      lists the video encoders of this PC (see list_encoders)
+ *   airbridge-capture.exe --encoders [kind]    lists the video encoders of this PC (see list_encoders)
  *
  * The pipeline must contain   appsink name=vsink   (H.264/H.265, stream-format
  * avc/hvc1, alignment au),    appsink name=asink   (audio), or both.
@@ -623,10 +623,31 @@ static gboolean attach_sink(const char *name, GstFlowReturn (*callback)(GstAppSi
 
 /* --encoders: one line per H.264/H.265 encoder element that exists on this PC:
  *     <element> TAB <LUID of its graphics card, 0 = none> TAB <name>
- * A plugin only offers elements the hardware and driver really have.  Media Foundation's (mfh26*)
- * take two seconds to look up and are only listed with "--encoders mf". */
-static int list_encoders(gboolean media_foundation)
+ * A plugin only offers elements the hardware and driver really have.  With a kind (nvenc, amf, qsv, mf,
+ * software) only that one's plugin is loaded, so its driver's faults cannot hide the others.  Without one, two
+ * are left out: Media Foundation's (mfh26*) take two seconds to look up, and loading Intel's (qsvh26*) makes
+ * some of its drivers damage our memory (see INTEL_FAULT in airbridge/encoders.py). */
+static const struct {
+    const char *kind;
+    const char *prefix;
+} encoder_kinds[] = {
+    { "nvenc", "nvd3d11h26" }, { "amf", "amfh26" }, { "qsv", "qsvh26" }, { "mf", "mfh26" }, { "software", "openh26" },
+};
+
+static int list_encoders(const char *kind)
 {
+    const char *prefix = NULL;
+    if (kind) {
+        for (gsize i = 0; i < G_N_ELEMENTS(encoder_kinds); i++) {
+            if (strcmp(kind, encoder_kinds[i].kind) == 0) {
+                prefix = encoder_kinds[i].prefix;
+            }
+        }
+        if (!prefix) {
+            fprintf(stderr, "unknown kind of encoder: %s\n", kind);
+            return 64;
+        }
+    }
     GList *factories = gst_element_factory_list_get_elements(
         GST_ELEMENT_FACTORY_TYPE_ENCODER | GST_ELEMENT_FACTORY_TYPE_MEDIA_VIDEO, GST_RANK_NONE);
     for (GList *item = factories; item; item = item->next) {
@@ -635,7 +656,8 @@ static int list_encoders(gboolean media_foundation)
         if (!strstr(name, "h264") && !strstr(name, "h265")) {
             continue;
         }
-        if (g_str_has_prefix(name, "mfh26") != media_foundation) {
+        if (prefix ? !g_str_has_prefix(name, prefix)
+                   : g_str_has_prefix(name, "mfh26") || g_str_has_prefix(name, "qsvh26")) {
             continue;
         }
         if (g_str_has_prefix(name, "d3d12") || g_str_has_prefix(name, "vulkan")) {
@@ -651,6 +673,7 @@ static int list_encoders(gboolean media_foundation)
         }
         printf("%s\t%" G_GINT64_FORMAT "\t%s\n", name, luid,
                gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_LONGNAME));
+        fflush(stdout);
         gst_object_unref(element);
     }
     gst_plugin_feature_list_free(factories);
@@ -686,7 +709,7 @@ int main(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "--encoders") == 0) {
-        return leave(list_encoders(argc > 2 && strcmp(argv[2], "mf") == 0));
+        return leave(list_encoders(argc > 2 ? argv[2] : NULL));
     }
     window_source_register();
 

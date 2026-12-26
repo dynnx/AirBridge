@@ -619,8 +619,53 @@ class SelfTest(unittest.TestCase):
             with fake_module("pool", pool):
                 self.assertIs(selftest._pool_check(0.04)["ok"], ok)
 
+    def test_a_crash_of_the_helper_is_never_ok(self):
+        from airbridge import capture, encoders as real
+        from airbridge.capture import REC_VIDEO, Record
+
+        class Process:
+            def __init__(self, pipeline):
+                self.exit_code, self.crashed, self.running, self.left = None, False, True, 5
+
+            def start(self): pass
+            def died(self, wait): return not self.running
+
+            def read_record(self):
+                self.left -= 1
+                if self.left > 0:
+                    return Record(REC_VIDEO, 0, 0, b"")
+                if how == "while recording":
+                    self.running, self.crashed, self.exit_code = False, True, 0xC0000374
+                return None
+
+            def stop(self):
+                self.running = False
+                if how == "at the end":
+                    self.crashed, self.exit_code = True, 0xC0000374
+
+        for how in ("while recording", "at the end", "not at all"):
+            with self.subTest(how), mock.patch.object(capture, "CaptureProcess", Process), \
+                    mock.patch.object(capture, "screen_pipeline", return_value="x"), \
+                    mock.patch.object(real, "choose"):
+                result = selftest._capture_check(0.05)
+                self.assertEqual(result["frames"], 4)
+                self.assertIs(result["ok"], how == "not at all")
+                self.assertEqual(result.get("crashed"), None if how == "not at all" else "0xc0000374")
+
+    def test_a_crash_while_looking_is_a_warning(self):
+        parts = {name: {"ok": True} for name in ("_encoder_check", "_capture_check", "_pool_check", "_stream_check",
+                                                 "_ui_check")}
+        parts["_encoder_check"]["crashes"] = {"qsv": 1}
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(selftest, "APP_DIR", Path(folder)))
+            for name, value in parts.items():
+                stack.enter_context(mock.patch.object(selftest, name, return_value=value))
+            self.assertEqual(selftest.run(network=False), 0)
+            self.assertEqual(json.loads((Path(folder) / "selftest.json").read_text())["warnings"],
+                             ["the capture helper crashed 1 times with qsv"])
+
     def test_result_needs_every_part(self):
-        good = {"_encoder_check": {"ok": True}, "_capture_check": {"frames": 5}, "_pool_check": {"ok": True},
+        good = {"_encoder_check": {"ok": True}, "_capture_check": {"ok": True, "frames": 5}, "_pool_check": {"ok": True},
                 "_stream_check": {"ok": True}, "_ui_check": {"ok": True}}
         for broken in (None, *good):
             with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:

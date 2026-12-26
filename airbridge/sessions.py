@@ -668,6 +668,8 @@ class DeviceManager:
                 return
             self._put(replace(device, **good))
             run = self._runs.get(device_id)
+            if run is not None and "sound" in good and good["sound"] != device.sound:
+                run.no_sound = False                 # switched off and on, it gets another chance, however quickly
             if run is not None and run.wanted:
                 self._kick(run)
             injector = run.injector if run is not None and good.get("touch") is False else None
@@ -1230,7 +1232,7 @@ class DeviceManager:
         if not self._wanted(run, epoch):
             raise NoLongerWanted("stopped")
         if not device.sound:
-            run.no_sound = False                     # switched on again, it gets another chance
+            run.no_sound = False                     # a session that ended meanwhile may have set it
         elif run.no_sound:
             plan = replace(plan, sound=False)
         old = run.plan

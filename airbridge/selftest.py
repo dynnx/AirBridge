@@ -8,6 +8,9 @@
     discovery count the AirPlay receivers that answer   (skipped by --selftest-offline)
     mirror    a short real session with a paired TV      (skipped by --selftest-offline)
 
+A capture helper that crashes while it is used fails the test.  One that crashed only while the encoders were
+looked for gives a line under "warnings": AirBridge avoids that encoder from then on.
+
 Writes ``selftest.json`` into the AirBridge data folder (a windowed app has no
 console).  Useful after installing, and it is how release builds are verified.
 """
@@ -28,7 +31,8 @@ def _encoder_check() -> Dict[str, Any]:
 
     found = encoders.available(refresh=True)
     return {"ok": bool(found), "found": [{"id": item.id, "hevc": item.hevc, "max_fps": item.max_fps}
-                                         for item in found]}
+                                         for item in found],
+            "problems": encoders.problems(), "avoided": encoders.avoided(), "crashes": encoders.crashes()}
 
 
 def _capture_check(seconds: float) -> Dict[str, Any]:
@@ -60,8 +64,12 @@ def _capture_check(seconds: float) -> Dict[str, Any]:
     thread = threading.Thread(target=reader, daemon=True)
     thread.start()
     time.sleep(seconds)
+    out["died"] = capture.died(0.0) if not capture.running else False
     capture.stop()
     thread.join(2.0)
+    if capture.crashed:
+        out["crashed"] = f"{capture.exit_code & 0xFFFFFFFF:#010x}"
+    out["ok"] = out["frames"] > 0 and not out["died"] and not capture.crashed
     return out
 
 
@@ -101,8 +109,9 @@ def _pool_check(seconds: float) -> Dict[str, Any]:
             subscription.stop()
         for thread in threads:
             thread.join(2.0)
-    return {"ok": all(result["frames"] > 0 and result["starts_right"] for result in results),
-            "subscribers": results}
+    deaths = getattr(pool, "deaths", 0)
+    return {"ok": not deaths and all(result["frames"] > 0 and result["starts_right"] for result in results),
+            "deaths": deaths, "subscribers": results}
 
 
 def _stream_check() -> Dict[str, Any]:
@@ -226,8 +235,9 @@ def run(seconds: float = 3.0, network: bool = True) -> int:
             result[name] = check()
         except Exception as exc:  # noqa: BLE001
             result[name] = {"error": f"{type(exc).__name__}: {exc}"}
+    result["warnings"] = [f"the capture helper crashed {count} times with {kind or 'no encoder'}"
+                          for kind, count in (result["encoders"].get("crashes") or {}).items()]
     ensure_app_dir()
     (APP_DIR / "selftest.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    ok = result["capture"].get("frames", 0) > 0 and all(
-        result[name].get("ok") is True for name in ("encoders", "pool", "stream", "ui"))
+    ok = all(result[name].get("ok") is True for name in ("encoders", "capture", "pool", "stream", "ui"))
     return 0 if ok else 1

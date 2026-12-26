@@ -391,6 +391,80 @@ class PoolTest(unittest.TestCase):
         self.assertFalse(self.made[0].running)
         self.assertEqual(self.pool.running, 0)
 
+    def dying(self, a, crashed=True):
+        """Make the helper of ``a`` end by itself."""
+        process = self.made[-1]
+        process.kind, process.crashed, process.exit_code = "qsv", crashed, 0xC0000374
+        process.died = lambda: True
+        process.quit.set()
+
+    def test_a_helper_that_dies_is_started_again_under_its_readers(self):
+        a, b = self.open(kbps=20000), self.open(kbps=15000)
+        for one in (a, b):
+            while not one.read_record().keyframe:
+                pass
+        with mock.patch("airbridge.pool._note_crash") as note:
+            self.dying(a)
+            seen = {}
+            for one in (a, b):
+                records = seen[one] = []
+                while len(self.made) < 2 or not records or not records[-1].keyframe:
+                    records.append(one.read_record())
+                    self.assertIsNotNone(records[-1])
+        note.assert_called_once_with("qsv")
+        for records in seen.values():
+            self.assertEqual([r.type for r in records][-2:], [REC_VCODEC, REC_VIDEO])
+        self.assertEqual(self.made[1].bitrates[0], 15000)
+        self.assertEqual((self.pool.deaths, self.pool.running), (1, 1))
+        a.stop()
+        b.stop()
+        self.assertFalse(self.made[1].running)
+
+    def test_a_helper_that_keeps_dying_is_given_up(self):
+        a = self.open()
+        with mock.patch("airbridge.pool._note_crash"):
+            while True:
+                self.dying(a)
+                if a.read_record() is None:
+                    break
+                self.assertLess(len(self.made), 20)
+        self.assertEqual(len(self.made), 1 + 3)
+        self.assertFalse(a.running)
+
+    def test_a_helper_that_cannot_be_started_again_ends_the_picture(self):
+        a = self.open()
+        a.read_record()
+        self.pool._launch = mock.Mock(side_effect=OSError("x"))
+        with mock.patch("airbridge.pool._note_crash"):
+            self.dying(a)
+            self.assertIsNone(a.read_record())
+
+    def test_stopped_while_the_dead_helper_is_replaced(self):
+        a = self.open()
+        a.read_record()
+        launch, inside, go = self.pool._launch, threading.Event(), threading.Event()
+
+        def slow(key, kbps):
+            inside.set()
+            go.wait(5)
+            return launch(key, kbps)
+        self.pool._launch = slow
+        got = []
+        with mock.patch("airbridge.pool._note_crash"):
+            self.dying(a)
+            reader = threading.Thread(target=lambda: got.append(a.read_record()))
+            reader.start()
+            self.assertTrue(inside.wait(5))
+            stopper = threading.Thread(target=a.stop)
+            stopper.start()
+            time.sleep(0.05)
+            go.set()
+            reader.join(5)
+            stopper.join(5)
+        self.assertEqual(got, [None])
+        self.assertFalse(self.made[-1].running)
+        self.assertEqual(self.pool.running, 0)
+
     def test_same_picture_is_shared_and_others_are_not(self):
         a, b, c = self.open(), self.open(), self.open(StreamSpec(width=1280))
         self.assertEqual(len(self.made), 2)
@@ -725,11 +799,12 @@ class ManagerTest(unittest.TestCase):
         def on_change():
             # nobody may hold the lock while the window is called
             free = []
+            manager = self.manager               # the test may start another one meanwhile
 
             def try_lock():
-                free.append(self.manager._lock.acquire(timeout=2))
+                free.append(manager._lock.acquire(timeout=2))
                 if free[0]:
-                    self.manager._lock.release()
+                    manager._lock.release()
             thread = threading.Thread(target=try_lock)
             thread.start()
             thread.join()
@@ -1147,6 +1222,22 @@ class ManagerTest(unittest.TestCase):
                 self.manager.update(id, sound=True)                    # the person wants another try
                 self.assertTrue(wait_for(lambda: self.pc.senders[-1].settings.sound))
                 self.manager.disconnect(id)
+
+    def test_sound_switched_off_and_on_at_once_is_another_try(self):
+        """So quickly that the worker never sees it switched off."""
+        id = "tv:192.168.1.50"
+        with mock.patch.object(sessions, "RETRIES", (0.05, 0.05, 0.05)):
+            self.start(tv(sound=True))
+            self.manager.connect(id)
+            self.expect(id, LIVE)
+            self.pc.senders[-1].on_state("error", "the Apple TV stopped responding")
+            self.assertTrue(wait_for(lambda: len(self.pc.senders) == 2))
+            self.expect(id, LIVE)
+            self.assertFalse(self.pc.senders[-1].settings.sound)
+            with self.manager._lock:
+                self.manager.update(id, sound=False)
+                self.manager.update(id, sound=True)
+            self.assertTrue(wait_for(lambda: self.pc.senders[-1].settings.sound))
 
     def test_a_tv_that_never_answered_is_not_tried_again(self):
         self.start(tv())

@@ -8,6 +8,9 @@ a sender that cannot get rid of a frame holds back the helper as before (see sen
 With several, the quickest one sets the pace.  A slow one has a short queue; when it is full, what
 is in it is thrown away and the subscriber continues at the next key frame, so it never disturbs
 the others and never shows an old picture.
+
+A helper that dies without a word (a driver's fault) is started again under its readers, who only see a new
+format and a key frame.  If its encoder is to be avoided from then on, the new one has another (encoders.py).
 """
 from __future__ import annotations
 
@@ -27,6 +30,8 @@ log = logging.getLogger("airbridge")
 KEYFRAME_INTERVAL = 4.0        # seconds; key frames in between are made on demand
 KEYFRAME_GAP = 0.25            # at most one request in this time, however many ask
 AUDIO_QUEUE = 10               # records of 10 ms
+REVIVALS = 3                   # new starts of a helper that died ...
+REVIVAL_SPAN = 60.0            # ... within this time; then the picture ends
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,14 @@ def choose_encoder(hevc: bool, encoder_id: str = "", monitor_handle: int = 0) ->
     return encoders.choose(hevc, encoder_id, monitor_handle or None)
 
 
+def _note_crash(kind: str) -> None:
+    try:
+        from airbridge import encoders
+    except ImportError:
+        return
+    encoders.crashed_in_use(kind)
+
+
 def build_pipeline(spec: StreamSpec, bitrate_kbps: int, encoder: Optional[Any]) -> str:
     gop = int(round(spec.fps * KEYFRAME_INTERVAL))
     extra: Dict[str, Any] = {"encoder": encoder} if encoder is not None else {}
@@ -74,8 +87,10 @@ def build_pipeline(spec: StreamSpec, bitrate_kbps: int, encoder: Optional[Any]) 
 class _Helper:
     """A running capture process and those who read it."""
 
-    def __init__(self, key: Union[StreamSpec, str]) -> None:
+    def __init__(self, key: Union[StreamSpec, str], revive: Callable[["_Helper"], bool] = lambda helper: False) -> None:
         self.key = key
+        self._revive = revive
+        self.deaths: List[float] = []        # when it had to be started again
         self.process: Any = None
         self.error: Optional[BaseException] = None           # why it could not start
         self.encoder = ""                    # name, once started
@@ -137,6 +152,14 @@ class _Helper:
             except Exception as exc:  # noqa: BLE001  (stopped while reading)
                 if not self.ended:
                     log.warning("capture: reading failed (%s: %s)", type(exc).__name__, exc)
+            if record is None and not self.ended and self._revive(self):
+                with self.changed:
+                    self.reading = False
+                    for other in self.subscribers:
+                        other.need_key = True        # what it had cannot be continued
+                    self.changed.notify_all()
+                self.apply_bitrate()
+                continue
             with self.changed:
                 self.reading = False
                 if record is None:
@@ -268,6 +291,7 @@ class CapturePool:
         self._lock = threading.Lock()                       # taken before a helper's lock, never after
         self._helpers: Dict[Union[StreamSpec, str], _Helper] = {}
         self._encoders: Dict[Union[StreamSpec, str], str] = {}
+        self.deaths = 0                                     # helpers that died by themselves
 
     def open(self, spec: StreamSpec, bitrate_kbps: int) -> Subscription:
         return Subscription(self, spec, bitrate_kbps)
@@ -311,14 +335,43 @@ class CapturePool:
             encoder = choose_encoder(key.hevc, key.encoder, key.monitor_handle)
             process = capture_mod.CaptureProcess(build_pipeline(key, bitrate_kbps, encoder))
             name = encoder.name if encoder is not None else "NVIDIA"
+            process.kind = encoder.id if encoder is not None else "nvenc"
         process.start()
         return process, name
+
+    def _revive(self, helper: _Helper) -> bool:
+        """Start a helper again that died by itself.  Called by the one who reads it."""
+        process = helper.process
+        died = getattr(process, "died", None)
+        if died is None or not died():
+            return False
+        self.deaths += 1
+        kind = getattr(process, "kind", "")
+        log.warning("capture: the helper ended by itself (exit code %s)", getattr(process, "exit_code", None))
+        if getattr(process, "crashed", False):
+            _note_crash(kind)
+        now = time.monotonic()
+        helper.deaths = [at for at in helper.deaths if now - at < REVIVAL_SPAN] + [now]
+        if len(helper.deaths) > REVIVALS:
+            return False
+        with helper.starting:                        # _stop() waits here, and then ends the new one
+            process.stop()
+            if helper.ended:
+                return False
+            helper.bitrate = helper._wish() or helper.bitrate
+            try:
+                helper.process, helper.encoder = self._launch(helper.key, helper.bitrate)
+            except Exception as exc:  # noqa: BLE001  (its readers are told by the end of the picture)
+                log.warning("capture: it could not be started again (%s: %s)", type(exc).__name__, exc)
+                return False
+            self._encoders[helper.key] = helper.encoder
+        return True
 
     def _attach(self, subscriber: Subscription) -> None:
         with self._lock:
             helper = self._helpers.get(subscriber.key)
             if helper is None or not helper.join(subscriber):
-                helper = self._helpers[subscriber.key] = _Helper(subscriber.key)
+                helper = self._helpers[subscriber.key] = _Helper(subscriber.key, self._revive)
                 helper.join(subscriber)
         try:
             with helper.starting:

@@ -1,5 +1,6 @@
 """The pages, dialogs, tray and start-up, with a stand-in manager and nothing on the screen."""
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -568,6 +569,30 @@ class Background(unittest.TestCase):
         job.start()
         self.assertTrue(until(lambda: results))
         job.wait()
+
+    def test_a_job_outlives_its_window(self):
+        """Closing a dialog or AirBridge during a job must not end the whole program (0xC0000409)."""
+        code = """if True:
+            import sys, threading
+            sys.path[:0] = {path!r}
+            from PySide6.QtCore import QCoreApplication, QObject
+            from airbridge.app import workers
+            app, window, go = QCoreApplication([]), QObject(), threading.Event()
+            job = workers.Job(lambda: go.wait(20), window)
+            job.start()
+            del job
+            import shiboken6
+            shiboken6.delete(window)
+            print(workers.finish(0.05))
+            go.set()
+            print(workers.finish(10))
+            """.format(path=sys.path)
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["False", "True"]), done.stderr[-2000:])
+
+
+def tearDownModule():
+    workers.finish(30)                                   # e.g. the search for the encoders of a Settings page
 
 
 if __name__ == "__main__":

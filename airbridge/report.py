@@ -209,6 +209,8 @@ def _setup_lines(scrub: Scrubber) -> List[str]:
         from airbridge import encoders
         found = ", ".join(f"{item.name}{' + HEVC' if item.hevc else ''}" for item in encoders.available())
         lines.append(f"- Video encoders: {found or 'none'}")
+        for kind, reason in getattr(encoders, "avoided", dict)().items():
+            lines.append(f"- Not used: {encoders.NAMES.get(kind, 'another')}, {reason}")
     except Exception as exc:  # noqa: BLE001 - the report is most needed when things are broken
         lines.append(f"- Video encoders: {type(exc).__name__}")
     return lines

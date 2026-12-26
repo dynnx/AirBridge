@@ -263,6 +263,7 @@ class Sharing(test_ipad.HubCase):
         ipad.listen()
         self.announce(ipad)
         self.until(lambda: self.route(ipad) == "Wi-Fi")
+        time.sleep(0.05)                                     # the app has to know of it as well
         self.assertTrue(ipad.give(2, "text", b"again"))      # the app counts from the beginning again
 
     def test_switching_it_off_stops_what_is_under_way(self):
@@ -357,7 +358,9 @@ class Direct(unittest.TestCase):
                 now[0] += share.PATIENCE + 30
             one._jobs.put(slow)
             time.sleep(1.3)
-            self.assertEqual(one.view("ipad:1")[0].state, "running")
+            state = one.view("ipad:1")[0].state
+            one.close()                                   # it still has the file open; Windows keeps it until then
+            self.assertEqual(state, "running")
 
     def test_progress_is_not_told_for_every_piece(self):
         told, sent = [], []

@@ -13,6 +13,7 @@ Layout of the result (what end users get; no Python or GStreamer install needed)
       _internal/               Python + Qt runtime
       runtime/bin/             airbridge-capture.exe + the GStreamer DLLs it needs
       runtime/lib/gstreamer-1.0/   the handful of GStreamer plugins AirBridge uses
+      runtime/lib/gstreamer-intel/ Intel's, by itself: only loaded to use an Intel encoder
       licenses/                the licence texts of everything bundled
       README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md, docs/
 
@@ -35,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from airbridge import __version__  # noqa: E402
+from airbridge.capture import INTEL_PLUGINS  # noqa: E402
 
 TOOLCHAIN = ROOT / "_toolchain" / "msys64" / "ucrt64"
 BIN = TOOLCHAIN / "bin"
@@ -98,8 +100,10 @@ def build_runtime(target: Path) -> None:
     shutil.copy2(HELPER, bin_out / HELPER.name)
     for library in sorted(libraries):
         shutil.copy2(library, bin_out / library.name)
-    for plugin in plugins:
-        shutil.copy2(plugin, plugin_out / plugin.name)
+    intel_out = target / "lib" / INTEL_PLUGINS
+    intel_out.mkdir(exist_ok=True)
+    for plugin in plugins:                       # why it is kept apart: capture.helper_environment
+        shutil.copy2(plugin, (intel_out if plugin.stem == "libgstqsv" else plugin_out) / plugin.name)
     shutil.copy2(SCANNER, scanner_out / SCANNER.name)
     size = sum(f.stat().st_size for f in target.rglob("*") if f.is_file()) / 1e6
     print(f"runtime: {len(libraries)} libraries + {len(plugins)} plugins, {size:.0f} MB")

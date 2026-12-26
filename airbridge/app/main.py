@@ -19,7 +19,7 @@ from airbridge import settings as settings_mod
 from airbridge.app import autostart, theme
 from airbridge.app.actions import foreground_window, hooks, run_hotkey
 from airbridge.app.tray import Tray
-from airbridge.app.workers import Job
+from airbridge.app.workers import Job, finish
 from airbridge.paths import APP_DIR, PROJECT_ROOT, ensure_app_dir
 from airbridge.text import set_language, tr
 from airbridge.winperf import disable_power_throttling
@@ -342,7 +342,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     server.close()
     if running.restart_wanted:
         QProcess.startDetached(*_restart_command())
+    if not finish():                           # e.g. it still tries out the video encoders
+        _leave_at_once(code)
     return code
+
+
+def _leave_at_once(code: int) -> None:
+    """Without taking Python and Qt apart, which is a crash while one of their threads runs."""
+    logging.shutdown()
+    os._exit(code)
 
 
 if __name__ == "__main__":

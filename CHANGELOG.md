@@ -24,6 +24,15 @@
 - The iPad app takes only small messages from a PC that has not proved itself yet
 - `install.ps1` and `uninstall.ps1` refuse a folder like Downloads, whose other files they would have deleted
 
+**Fixed**
+
+- Some Intel graphics drivers (Core Ultra and Arc, 32.0.101.8000 to 9032) damage the memory of the capture helper as soon as
+  Intel's encoder is looked at, so the picture sometimes did not start or ended. AirBridge now uses Windows' own way to the
+  same chip with them; a newer driver removes the cause. A helper that crashes is started again by itself, an encoder that
+  crashes is remembered and left alone, and the self-test says so
+- Sound for an Apple TV that is switched off and on again quickly gets another try
+- Quitting while AirBridge still looks for encoders or updates no longer ends in a crash
+
 ## 2.2.0
 
 The first version with the new window, several devices at once and a much larger iPad app. The files are
