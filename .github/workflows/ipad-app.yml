@@ -31,7 +31,7 @@ jobs:
           mkdir Payload
           cp -R out/Release-iphoneos/AirBridge.app Payload/
           zip -qry AirBridge-iPad-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: ipad
           path: AirBridge-iPad-unsigned.ipa
