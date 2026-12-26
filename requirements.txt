@@ -1,7 +1,7 @@
 # Runtime dependencies (running AirBridge from source)
 pyatv==0.18.0
 PySide6-Essentials>=6.7
-cryptography>=42
+cryptography>=51.0.1
 zeroconf>=0.130
 aiohttp>=3.9
 ifaddr>=0.2
