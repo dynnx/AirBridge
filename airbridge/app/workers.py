@@ -35,6 +35,7 @@ class Worker(QThread):
 def finish(seconds: float = 1.0) -> bool:
     """Ask all jobs to end and wait that long.  False: one still runs, and Python must not be taken down (main.py)."""
     end = time.monotonic() + seconds
+    _started[:] = [worker for worker in _started if not worker.isFinished()]
     for worker in _started:
         worker.requestInterruption()
         if isinstance(worker, PairingWorker):
@@ -153,7 +154,10 @@ class PairingWorker(Worker):
 
     def cancel(self) -> None:
         if self._loop is not None and self._answer is not None:
-            self._loop.call_soon_threadsafe(self._resolve, None)
+            try:
+                self._loop.call_soon_threadsafe(self._resolve, None)
+            except RuntimeError:
+                pass                                     # it has just ended by itself
 
     def _resolve(self, value) -> None:
         if self._answer is not None and not self._answer.done():

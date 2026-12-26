@@ -21,6 +21,7 @@ from airbridge.paths import APP_DIR, NATIVE_HELPER, PROJECT_ROOT
 INTEL_PLUGINS = "gstreamer-intel"        # folder in the bundled runtime, see scripts/build_release.py
 REC_VCODEC, REC_VIDEO, REC_AUDIO, REC_ACODEC, REC_LOG = 1, 2, 3, 4, 9
 FLAG_KEY, FLAG_HEVC = 1, 2
+NO_CRASH = (0xC000013A, 0xC0000142, 0xC0000135)     # Windows ends it (signing out), or a DLL did not start or is missing
 
 # Parts of REC_LOG texts of a window capture.  "ERROR" ends the stream, "WARNING" and "INFO" do not.
 WINDOW_CLOSED = "The window was closed"             # ERROR
@@ -249,7 +250,7 @@ def audio_pipeline(rate: int = 48000) -> str:
 # --------------------------------------------------------------------------- process
 def is_crash(code: Optional[int]) -> bool:
     """Whether a process with this exit code was ended by a fault (0xC0000374 = damaged heap)."""
-    return code is not None and (code < 0 or code >= 0x80000000)     # below 0: a signal, on other systems
+    return code is not None and (code < 0 or code >= 0x80000000) and code & 0xFFFFFFFF not in NO_CRASH
 
 
 class CaptureProcess:

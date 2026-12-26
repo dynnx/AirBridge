@@ -212,6 +212,12 @@ class ProcessTests(unittest.TestCase):
                 made.stop()
                 self.assertEqual(made.crashed, crashed)
 
+    def test_what_is_no_crash(self):
+        """Signing out ends the helper as well; that must not cost anybody an encoder."""
+        for code, crash in ((0xC0000374, True), (0xC0000005, True), (-1073740940, True), (0xC000013A, False),
+                            (0xC0000142, False), (1, False), (None, False)):
+            self.assertIs(capture.is_crash(code), crash, code)
+
     def test_what_we_end_did_not_die(self):
         for end in ("stop", "kill"):
             with self.subTest(end):

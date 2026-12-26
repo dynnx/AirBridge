@@ -570,6 +570,16 @@ class Background(unittest.TestCase):
         self.assertTrue(until(lambda: results))
         job.wait()
 
+    def test_quitting_after_pairing(self):
+        """A pairing that is over cannot be cancelled any more."""
+        worker = workers.PairingWorker.__new__(workers.PairingWorker)
+        workers.Worker.__init__(worker)
+        worker.run = lambda: None
+        worker.cancel = mock.Mock(side_effect=RuntimeError("Event loop is closed"))
+        worker.start()
+        worker.wait(5000)
+        self.assertTrue(workers.finish(5))
+
     def test_a_job_outlives_its_window(self):
         """Closing a dialog or AirBridge during a job must not end the whole program (0xC0000409)."""
         code = """if True:

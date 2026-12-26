@@ -439,6 +439,23 @@ class PoolTest(unittest.TestCase):
             self.dying(a)
             self.assertIsNone(a.read_record())
 
+    def test_a_wish_during_the_new_start_is_not_lost(self):
+        a, b = self.open(kbps=20000), self.open(kbps=5000)
+        a.read_record()
+        launch = self.pool._launch
+
+        def slow(key, kbps):
+            made = launch(key, kbps)
+            b.stop()
+            return made
+        self.pool._launch = slow
+        with mock.patch("airbridge.pool._note_crash"):
+            self.dying(a)
+            a.need_key = False
+            while len(self.made) < 2:
+                self.assertIsNotNone(a.read_record())
+        self.assertEqual(self.made[1].bitrates, [5000, 20000])
+
     def test_stopped_while_the_dead_helper_is_replaced(self):
         a = self.open()
         a.read_record()
@@ -455,12 +472,11 @@ class PoolTest(unittest.TestCase):
             reader = threading.Thread(target=lambda: got.append(a.read_record()))
             reader.start()
             self.assertTrue(inside.wait(5))
-            stopper = threading.Thread(target=a.stop)
-            stopper.start()
-            time.sleep(0.05)
+            began = time.monotonic()
+            a.stop()                                            # quitting does not wait for it
+            self.assertLess(time.monotonic() - began, 1)
             go.set()
             reader.join(5)
-            stopper.join(5)
         self.assertEqual(got, [None])
         self.assertFalse(self.made[-1].running)
         self.assertEqual(self.pool.running, 0)

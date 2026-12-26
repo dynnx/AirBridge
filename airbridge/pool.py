@@ -354,18 +354,21 @@ class CapturePool:
         helper.deaths = [at for at in helper.deaths if now - at < REVIVAL_SPAN] + [now]
         if len(helper.deaths) > REVIVALS:
             return False
-        with helper.starting:                        # _stop() waits here, and then ends the new one
-            process.stop()
-            if helper.ended:
-                return False
-            helper.bitrate = helper._wish() or helper.bitrate
-            try:
-                helper.process, helper.encoder = self._launch(helper.key, helper.bitrate)
-            except Exception as exc:  # noqa: BLE001  (its readers are told by the end of the picture)
-                log.warning("capture: it could not be started again (%s: %s)", type(exc).__name__, exc)
-                return False
-            self._encoders[helper.key] = helper.encoder
-        return True
+        process.stop()
+        with helper.changed:
+            bitrate = helper._wish() or helper.bitrate
+        try:
+            fresh, name = self._launch(helper.key, bitrate)      # may take seconds, so nobody has to wait for it
+        except Exception as exc:  # noqa: BLE001  (its readers are told by the end of the picture)
+            log.warning("capture: it could not be started again (%s: %s)", type(exc).__name__, exc)
+            return False
+        with helper.starting, helper.changed:
+            if not helper.ended:                     # else _stop() has been here already
+                helper.process, helper.encoder, helper.bitrate = fresh, name, bitrate
+                self._encoders[helper.key] = name
+                return True
+        fresh.stop()
+        return False
 
     def _attach(self, subscriber: Subscription) -> None:
         with self._lock:
