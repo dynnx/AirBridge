@@ -1,11 +1,14 @@
 # Changes
 
-## 2.2.0.1 (a test version, not published)
+## 2.3.0 (2026-12-26)
+
+The files are Windows 2.3.0 and iPad 2.4.0. The clipboard, files and sound on an Apple TV have passed tests with stand-ins, but have
+never run on a real iPad or Apple TV.
 
 **New**
 
 - Shared clipboard, for text and pictures, and files in both directions between the PC and the iPad app. Off until you
-  switch it on for an iPad, with one switch per direction on the PC and one in the app. Needs the new version on both sides
+  switch it on for an iPad, with one switch per direction on the PC and one in the app. Needs Windows 2.3.0 and iPad 2.4.0
 - **Experimental:** the PC's sound on an Apple TV, switched on per TV. It has never been tried on a real one: if the TV does
   not accept it, or keeps ending the picture because of it, the picture goes on without
 - *Check my setup* can sum up how the picture ran: speed, delay, interruptions and graphics card, without names or addresses,
@@ -32,6 +35,7 @@
   crashes is remembered and left alone, and the self-test says so
 - Sound for an Apple TV that is switched off and on again quickly gets another try
 - In a row of choices a long text gets the room that shorter ones do not need, instead of being cut off
+- `AirBridge.exe` shows its version under *Properties → Details*
 - Quitting while AirBridge still looks for encoders or updates no longer ends in a crash
 
 ## 2.2.0

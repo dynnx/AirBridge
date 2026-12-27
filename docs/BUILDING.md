@@ -75,7 +75,7 @@ pipeline starts to use it.
 To publish a version:
 
 1. Set `__version__` in `airbridge/__init__.py` (Windows) or `MARKETING_VERSION` in the Xcode project (iPad), and describe the version in `CHANGELOG.md`.
-2. Push a tag with the Windows version, such as `v2.2.0`; the app compares it with its own version to find updates.
+2. Push a tag with the Windows version, such as `v2.3.0`; the app compares it with its own version to find updates.
    Then start the *Release* workflow by hand on that tag. It runs the tests, builds the Windows files and the `.ipa` from the
    public source, and leaves them as a **draft pre-release**.
 3. Download the files, check them against `SHA256SUMS.txt`, try them, then publish the draft.

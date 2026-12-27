@@ -30,6 +30,7 @@ if "AIRBRIDGE_HOME" not in os.environ:
 
 from fake_manager import FakeManager  # noqa: E402
 
+from airbridge import __version__ as airbridge_version  # noqa: E402
 from airbridge import checks, firewall, hotkeys, report, selftest, text, updater, vdisplay  # noqa: E402
 from airbridge.model import (ERR_FIREWALL, ERR_UPDATE, EXTEND, IPAD, LIVE, MIRROR, OFFLINE, READY, TV,  # noqa: E402
                              Check, Device, DeviceView, Found, History, Stats)
@@ -382,6 +383,16 @@ class Updater(unittest.TestCase):
         self.assertEqual(seen[-1], (len(self.PROGRAM), len(self.PROGRAM)))
         self.assertTrue(updater.install(path))
         self.assertEqual(self.started.call_args[0][0], str(path))
+
+    def test_the_versions_in_use_are_offered_this_one(self):
+        self.release["tag_name"] = f"v{airbridge_version}"
+        self.serve(hashlib.sha256(self.PROGRAM).hexdigest())
+        for before in ("2.2.0", "2.2.0.1"):
+            for installed in (True, False):                  # by the setup program, or from the zip
+                with self.subTest(before, installed=installed):
+                    update = self.check(current=before, installed=installed)
+                    self.assertEqual((update.version, update.can_install), (airbridge_version, installed))
+        self.assertIsNone(self.check(current=airbridge_version))
 
     def test_wrong_checksum(self):
         self.serve("1" * 64)

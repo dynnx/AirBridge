@@ -37,7 +37,7 @@ It needs no administrator rights. Run it again to update; your settings and pair
 <details>
 <summary>Without PowerShell, uninstall</summary>
 
-**By hand.** Download `AirBridge-2.2.0-win64.zip` from [Releases](https://github.com/dynnx/AirBridge/releases), unpack it anywhere
+**By hand.** Download `AirBridge-2.3.0-win64.zip` from [Releases](https://github.com/dynnx/AirBridge/releases), unpack it anywhere
 and run `AirBridge.exe`. The files are not signed, so Windows may say *Windows protected your PC*: choose *More info → Run anyway*.
 To check the download first, compare `Get-FileHash <file>` with `SHA256SUMS.txt`. With an empty folder named `data` next to
 `AirBridge.exe`, the settings stay in that folder too.
@@ -55,7 +55,7 @@ screens is listed separately in Windows as *Parsec Virtual Display Driver*.
 
 ### iPad
 
-The app is not in the App Store. Download `AirBridge-2.3.2-unsigned.ipa` from [Releases](https://github.com/dynnx/AirBridge/releases)
+The app is not in the App Store. Download `AirBridge-2.4.0-unsigned.ipa` from [Releases](https://github.com/dynnx/AirBridge/releases)
 and install it with AltStore, SideStore or Sideloadly, which sign it with your own Apple ID:
 **[step-by-step guide](docs/IPAD-INSTALL.md)**. With a free Apple ID you have to refresh it every 7 days; that is Apple's rule.
 
@@ -140,7 +140,7 @@ Open **Check my setup** first. It tests graphics, driver, network, firewall and 
 | The cable is not noticed | Install *Apple Devices*, unlock the iPad, tap *Trust*, and keep the AirBridge app open. Some cables only charge. |
 | The code is refused | Close the pairing screen on the iPad and open it again for a new code. |
 | The iPad app no longer opens | Its 7 days are over. [Refresh it](docs/IPAD-INSTALL.md#every-7-days). |
-| "Update AirBridge on the …" | The PC and iPad versions speak different versions of their protocol; update the one it names. (Windows 2.2.0 and iPad 2.3.2 belong together.) |
+| "Update AirBridge on the …" | The PC and iPad versions speak different versions of their protocol; update the one it names. (Windows 2.3.0 and iPad 2.4.0 belong together.) |
 | The extra screen is empty | That is how a new screen looks. Drag a window onto it. |
 | Stutter | Prefer the cable, or Ethernet for the PC and 5 GHz Wi-Fi. Then choose the picture *Fastest*. For a TV, choose a longer delay. |
 | Blurry text | Choose the picture *Sharpest*. |
@@ -167,7 +167,8 @@ Found a security problem? [Report it privately](SECURITY.md).
 ## Limits
 
 **Tried on real devices:** an iPad (A16) that pairs, reconnects by itself and works as an extra screen over Wi-Fi, and a picture
-on an Apple TV. All on one PC.
+on an Apple TV. All on one PC with an NVIDIA card, with earlier versions. The finished Windows app also passed its own
+self-test on a laptop with Intel graphics, without a device.
 
 **Not tested yet, or not enough:**
 
@@ -175,7 +176,7 @@ on an Apple TV. All on one PC.
 - On real devices at all: the shared clipboard, files between the PC and the iPad, and the sound on an Apple TV
 - Other iPads: older ones, 120 Hz ones, and iPadOS versions other than the newest
 - Several real devices at once
-- Intel graphics, PCs with only an AMD card, laptops with two graphics cards, and Windows 10
+- Intel graphics with a real device, PCs with only an AMD card, laptops with two graphics cards, and Windows 10
 - The Safari page
 
 On Wi-Fi the PC sometimes lowers the quality for a moment because the network cannot keep up, more often with the Apple TV.

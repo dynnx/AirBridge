@@ -8,7 +8,7 @@ enum DeviceInfo {
     private static let idKey = "appID"
 
     static var appVersion: String {
-        return (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.2.0"
+        return (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.4.0"
     }
 
     /// A random id made at first start. The keychain keeps it when the app is installed again.

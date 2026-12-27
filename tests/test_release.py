@@ -60,10 +60,12 @@ class Release(unittest.TestCase):
                 strings = dict(a for kind, a, _ in made if kind == "StringStruct")
                 self.assertEqual((strings["FileVersion"], strings["ProductVersion"]), (version, version))
 
-    def test_a_test_version_lies_between_the_published_ones(self):
-        """The update check must neither offer the version before it again nor miss the one after it."""
-        self.assertFalse(updater.newer("v2.2.0", "2.2.0.1"))
-        self.assertTrue(updater.newer("v2.2.1", "2.2.0.1"))
+    def test_this_version_is_an_update_for_the_ones_before(self):
+        """Also for 2.2.0.1, which was never published but is in use."""
+        for before in ("1.1.0", "2.2.0", "2.2.0.1"):
+            self.assertTrue(updater.newer(f"v{__version__}", before), before)
+            self.assertFalse(updater.newer(f"v{before}", __version__), before)
+        self.assertFalse(updater.newer(f"v{__version__}", __version__))
 
     def test_no_private_paths(self):
         for page in PAGES:
